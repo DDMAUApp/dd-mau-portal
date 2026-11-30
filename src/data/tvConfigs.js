@@ -29,7 +29,7 @@
 //   imageUrls:        string[]?         // Firebase Storage URLs, one per page
 //   imageRotateSeconds: number?         // if multiple pages, rotate every N sec
 //   imageHitZones:    HitZone[]?        // SOLD OUT overlay regions; see below
-//   imageBackground:  { kind: 'black'|'color'|'fall'|'snow'|'sky', color?, motion? }?
+//   imageBackground:  { kind: 'black'|'color'|'fall'|'snow'|'sky'|'xmas-*' (see data/tvBackgrounds.js), color?, motion?, speed? }?
 //                                       // around the picture; absent = black. See tvBackgrounds.js
 //
 //   // 2026-05-20 — Andrew Wave 1 of "match the SaaS leaders". Auto-

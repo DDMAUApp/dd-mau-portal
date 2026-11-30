@@ -1333,23 +1333,35 @@ function EditTvConfigModal({ initial, baseUrl, onClose, byName, tx }) {
                                     <span className="block text-[10px] font-bold uppercase tracking-wide text-sky-800 mb-1">
                                         {tx('Background', 'Fondo')}
                                     </span>
-                                    <div className="grid grid-cols-5 gap-1.5">
-                                        {TV_BACKGROUNDS.map(opt => (
-                                            <button key={opt.id} type="button"
-                                                onClick={() => setBgKind(opt.id)}
-                                                aria-pressed={bgKind === opt.id}
-                                                className={`rounded-lg overflow-hidden border-2 bg-white text-left transition ${
-                                                    bgKind === opt.id ? 'border-sky-600 ring-1 ring-sky-600' : 'border-sky-200 hover:border-sky-400'
-                                                }`}>
-                                                <span className="relative block w-full h-10 overflow-hidden bg-stone-900">
-                                                    <TvBackgroundLayer kind={opt.id} color={bgColor} />
-                                                </span>
-                                                <span className="block px-1 py-0.5 text-[10px] font-bold text-sky-900 leading-tight truncate">
-                                                    {tx(opt.en, opt.es)}
-                                                </span>
-                                            </button>
-                                        ))}
-                                    </div>
+                                    {[
+                                        { key: 'everyday', label: null, opts: TV_BACKGROUNDS.filter(b => !b.group) },
+                                        { key: 'holiday', label: tx('🎄 Holidays', '🎄 Fiestas'), opts: TV_BACKGROUNDS.filter(b => b.group === 'holiday') },
+                                    ].map(grp => (
+                                        <div key={grp.key} className={grp.label ? 'mt-1.5' : ''}>
+                                            {grp.label && <div className="text-[11px] font-bold text-sky-900 mb-1">{grp.label}</div>}
+                                            <div className="grid grid-cols-5 gap-1.5">
+                                                {grp.opts.map(opt => (
+                                                    <button key={opt.id} type="button"
+                                                        onClick={() => {
+                                                            setBgKind(opt.id);
+                                                            // Holiday art comes alive by default: snow falls, lights twinkle.
+                                                            if (opt.group === 'holiday' && opt.motion && bgKind !== opt.id) setBgMotion(true);
+                                                        }}
+                                                        aria-pressed={bgKind === opt.id}
+                                                        className={`rounded-lg overflow-hidden border-2 bg-white text-left transition ${
+                                                            bgKind === opt.id ? 'border-sky-600 ring-1 ring-sky-600' : 'border-sky-200 hover:border-sky-400'
+                                                        }`}>
+                                                        <span className="relative block w-full h-10 overflow-hidden bg-stone-900">
+                                                            <TvBackgroundLayer kind={opt.id} color={bgColor} />
+                                                        </span>
+                                                        <span className="block px-1 py-0.5 text-[10px] font-bold text-sky-900 leading-tight truncate">
+                                                            {tx(opt.en, opt.es)}
+                                                        </span>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ))}
                                     {bgKind === 'color' && (
                                         <label className="mt-1.5 flex items-center gap-2 text-[11px] font-bold text-sky-900">
                                             <input type="color" value={bgColor}

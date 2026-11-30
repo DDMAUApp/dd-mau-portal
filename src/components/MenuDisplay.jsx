@@ -34,7 +34,7 @@ import { db } from '../firebase';
 import { isTvImpersonationBlocked } from '../data/tvHeartbeatGate';
 import { tvConfigIsStale, mayReloadForStale } from '../data/tvStaleConfig';
 import { resolveTransition, tvSlideStyle } from '../data/tvTransitions';
-import { normalizeImageBackground } from '../data/tvBackgrounds';
+import { normalizeImageBackground, bgFrameInset } from '../data/tvBackgrounds';
 import TvBackgroundLayer from './TvBackgroundLayer';
 import { MENU_DATA } from '../data/menu';
 import { useMenuConfigLegacy } from '../data/menuConfig';
@@ -976,6 +976,10 @@ export function ImageModeLayout({
     const prevUrlIdx = slideHistRef.current.prev;
     const effTransition = resolveTransition(imageTransition, slideHistRef.current.n);
     const isBlackBg = (imageBackground?.kind || 'black') === 'black';
+    // A frame background (Christmas lights) keeps the picture off the screen
+    // edge, so the slides get a smaller box to fit into.
+    const insetPx = Math.round(Math.min(parentBox.w, parentBox.h) * bgFrameInset(imageBackground?.kind));
+    const fitBox = { w: Math.max(0, parentBox.w - 2 * insetPx), h: Math.max(0, parentBox.h - 2 * insetPx) };
     const nextPos = (idx + 1) % Math.max(1, safeUrls.length);
     const nextUrl = safeUrls.length > 1 ? safeUrls[realIdx(nextPos)] : null;
     useEffect(() => {
@@ -1083,23 +1087,23 @@ export function ImageModeLayout({
                 // Compute the largest letterbox-fit box inside parentBox
                 // that preserves the image's natural aspect ratio.
                 let fitW, fitH;
-                if (!aspect || !parentBox.w || !parentBox.h) {
+                if (!aspect || !fitBox.w || !fitBox.h) {
                     // Fallback before image loads or before we've
                     // measured the parent — fill the parent. Overlays
                     // will look off for ~100ms; once dims arrive they
                     // snap to correct positions.
-                    fitW = parentBox.w || '100%';
-                    fitH = parentBox.h || '100%';
+                    fitW = fitBox.w || '100%';
+                    fitH = fitBox.h || '100%';
                 } else {
-                    const widthIfHeightConstrained = parentBox.h * aspect;
-                    if (widthIfHeightConstrained <= parentBox.w) {
+                    const widthIfHeightConstrained = fitBox.h * aspect;
+                    if (widthIfHeightConstrained <= fitBox.w) {
                         // Height-constrained (sides letterboxed).
                         fitW = widthIfHeightConstrained;
-                        fitH = parentBox.h;
+                        fitH = fitBox.h;
                     } else {
                         // Width-constrained (top/bottom letterboxed).
-                        fitW = parentBox.w;
-                        fitH = parentBox.w / aspect;
+                        fitW = fitBox.w;
+                        fitH = fitBox.w / aspect;
                     }
                 }
                 // Per-slide transition style. Computed inline so
@@ -1117,7 +1121,7 @@ export function ImageModeLayout({
                 const isCurrent = i === currentUrlIdx;
                 const ms = Math.max(100, Math.min(3000, Number(imageTransitionMs) || 700));
                 const slideStyle = {
-                    inset: 0,
+                    inset: insetPx,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',

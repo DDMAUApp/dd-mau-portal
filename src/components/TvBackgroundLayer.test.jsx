@@ -23,20 +23,20 @@ describe('TvBackgroundLayer', () => {
         expect(el.style.backgroundColor).toBe('rgb(18, 52, 86)');
         expect(el.querySelector('svg')).toBeNull();
     });
-    it.each(['fall', 'snow', 'sky'])('%s is static by default', (kind) => {
+    it.each(['fall', 'snow', 'sky', 'xmas-lights', 'xmas-night', 'xmas-ornaments', 'xmas-plaid'])('%s is static by default', (kind) => {
         const { container } = render(<TvBackgroundLayer kind={kind} />);
         expect(container.querySelector('[data-tv-background]')).toBeTruthy();
         expect(container.querySelector('[data-tv-bg-mover]')).toBeNull();
         expect(container.querySelector('style')).toBeNull();
     });
-    it.each(['fall', 'snow'])('%s motion stays within budget: few elements, transform only, no filters', (kind) => {
+    it.each(['fall', 'snow', 'xmas-night', 'xmas-lights'])('%s motion stays within budget: few elements, compositor-only (transform/opacity), no filters', (kind) => {
         const { container } = render(<TvBackgroundLayer kind={kind} motion />);
         const n = container.querySelectorAll('[data-tv-bg-mover]').length;
         expect(n).toBe(MOTION_COUNTS[kind]);
         expect(n).toBeLessThanOrEqual(20);
         const css = container.querySelector('style').textContent;
         for (const [, body] of css.matchAll(/@keyframes [\w-]+ \{(.*)\}\s*$/gm)) {
-            for (const [, prop] of body.matchAll(/([\w-]+):/g)) expect(prop).toBe('transform');
+            for (const [, prop] of body.matchAll(/([\w-]+):/g)) expect(['transform', 'opacity']).toContain(prop);
         }
         expect(container.innerHTML).not.toMatch(/filter|blur/);
     });
@@ -50,6 +50,22 @@ describe('TvBackgroundLayer', () => {
     });
     it('motion on sky does nothing', () => {
         expect(render(<TvBackgroundLayer kind="sky" motion />).container.querySelector('[data-tv-bg-mover]')).toBeNull();
+    });
+    it.each(['xmas-ornaments', 'xmas-plaid'])('motion on %s does nothing', (kind) => {
+        expect(render(<TvBackgroundLayer kind={kind} motion />).container.querySelector('[data-tv-bg-mover]')).toBeNull();
+    });
+    it('the lights go all the way around the screen', () => {
+        const { container } = render(<TvBackgroundLayer kind="xmas-lights" />);
+        const bulbs = [...container.querySelectorAll('g[transform^="translate"]')].map(g => g.getAttribute('transform').match(/translate\(([\d.]+) ([\d.]+)\)/).slice(1).map(Number));
+        expect(bulbs.length).toBeGreaterThan(50);
+        const xs = bulbs.map(b => b[0]), ys = bulbs.map(b => b[1]);
+        expect(Math.min(...xs)).toBeLessThan(40);
+        expect(Math.max(...xs)).toBeGreaterThan(1560);
+        expect(Math.min(...ys)).toBeLessThan(40);
+        expect(Math.max(...ys)).toBeGreaterThan(860);
+        // every edge has bulbs, not just the corners
+        expect(bulbs.filter(b => b[1] < 40).length).toBeGreaterThan(15);
+        expect(bulbs.filter(b => b[0] > 1560).length).toBeGreaterThan(8);
     });
 });
 
@@ -137,5 +153,21 @@ describe('transitions never paint over the background', () => {
             expect(s.background).toBeUndefined();
             expect(s.backgroundColor).toBeUndefined();
         }
+    });
+});
+
+describe('ImageModeLayout lights frame', () => {
+    afterEach(() => vi.restoreAllMocks());
+    it('pulls the slides in from the edge only for the lights frame', () => {
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 1600, height: 900, top: 0, left: 0, right: 1600, bottom: 900 });
+        const insetOf = (bg) => {
+            const { container, unmount } = slideshow({ imageBackground: bg });
+            const v = container.querySelector('img').parentElement.parentElement.style.inset;
+            unmount();
+            return v;
+        };
+        expect(insetOf({ kind: 'snow' })).toBe('0');
+        expect(insetOf(undefined)).toBe('0');
+        expect(insetOf({ kind: 'xmas-lights', motion: false })).toBe('68px');   // 7.5% of 900
     });
 });

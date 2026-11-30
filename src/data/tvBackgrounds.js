@@ -17,6 +17,12 @@ export const TV_BACKGROUNDS = [
     { id: 'fall',  en: 'Fall leaves', es: 'Hojas',       motion: true },
     { id: 'snow',  en: 'Snow',        es: 'Nieve',       motion: true },
     { id: 'sky',   en: 'Blue sky',    es: 'Cielo azul',  motion: false },
+    // Holidays (Andrew 2026-11-30: "add holidays … a christmas themed
+    // background … one that maybe put christmas lights around the whole tv").
+    { id: 'xmas-lights',    en: 'Christmas lights', es: 'Luces navideñas',   motion: true,  group: 'holiday', frame: 0.075 },
+    { id: 'xmas-night',     en: 'Christmas night',  es: 'Noche navideña',    motion: true,  group: 'holiday' },
+    { id: 'xmas-ornaments', en: 'Ornaments',        es: 'Esferas navideñas', motion: false, group: 'holiday' },
+    { id: 'xmas-plaid',     en: 'Holiday plaid',    es: 'Cuadros navideños', motion: false, group: 'holiday' },
 ];
 // How fast the leaves or snow fall. Slow is what motion:true has always meant, so
 // its saved shape stays { motion: true } with no speed field.
@@ -31,6 +37,13 @@ const HEX = /^#[0-9a-f]{6}$/i;
 
 export function bgSupportsMotion(kind) {
     return BY_ID.get(kind)?.motion === true;
+}
+
+// A background drawn AROUND the edge of the screen (the Christmas lights) keeps
+// the picture off its border: the slides shrink by this share of the screen's
+// short side on every edge, so no bulb ever covers a price or a QR code.
+export function bgFrameInset(kind) {
+    return BY_ID.get(kind)?.frame || 0;
 }
 
 // Always returns a clean { kind, color?, motion? }. A bad kind or a bad color
