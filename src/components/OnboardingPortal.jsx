@@ -23,7 +23,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { db, storage, functions } from '../firebase';
 import {
-    doc, increment, collection, query, where, onSnapshot,
+    doc, increment, collection, query, where, onSnapshot, runTransaction,
     getDoc as _fsGetDoc,
     updateDoc as _fsUpdateDoc,
 } from 'firebase/firestore';
@@ -48,6 +48,7 @@ import {
 } from '../data/onboarding';
 import { notifyAdmins } from '../data/notify';
 import { hashPortalPassword, verifyPortalPassword, portalUnlockKey } from '../data/onboardingAuth';
+import { logError } from '../data/logger';
 import { lazy as reactLazy, Suspense as ReactSuspense } from 'react';
 const OnboardingFillablePdf = reactLazy(() => import('./OnboardingFillablePdf'));
 const OnboardingOfferLetter = reactLazy(() => import('./OnboardingOfferLetter'));
@@ -670,13 +671,25 @@ function CenterCard({ children }) {
 // visits require it. Protects the portal from a forwarded/leaked invite link.
 // Stored as a salted SHA-256 hash on the hire doc (never plaintext). If the hire
 // forgets it, a manager resets it from the admin Onboarding tab.
-function OnboardingPasswordGate({ hire, hireId, isEs, onUnlock }) {
+export function OnboardingPasswordGate({ hire, hireId, isEs, onUnlock }) {
     const tx = (en, es) => (isEs ? es : en);
     const mode = hire?.portalAuth?.hash ? 'enter' : 'create';
     const [pw, setPw] = useState('');
     const [pw2, setPw2] = useState('');
     const [err, setErr] = useState('');
     const [busy, setBusy] = useState(false);
+    // The password this visit tried to CREATE. Rodrigo 2026-12-02: on a weak
+    // phone connection the save never confirmed, so the hire was stuck on
+    // "Espera…" (or tried again with a NEW password). If the save lands
+    // late, the live hire listener flips this screen to "enter" — when the
+    // stored password is the one typed here, let them straight in.
+    const createdPwRef = useRef(null);
+    useEffect(() => {
+        if (mode !== 'enter' || !createdPwRef.current) return;
+        let alive = true;
+        verifyPortalPassword(createdPwRef.current, hire.portalAuth).then((ok) => { if (ok && alive) onUnlock(); });
+        return () => { alive = false; };
+    }, [mode, hire?.portalAuth?.hash]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const submit = async () => {
         setErr('');
@@ -684,21 +697,49 @@ function OnboardingPasswordGate({ hire, hireId, isEs, onUnlock }) {
             if (pw.length < 6) { setErr(tx('Use at least 6 characters.', 'Usa al menos 6 caracteres.')); return; }
             if (pw !== pw2) { setErr(tx('Passwords don\'t match.', 'Las contraseñas no coinciden.')); return; }
             setBusy(true);
+            createdPwRef.current = pw;
             try {
                 const portalAuth = await hashPortalPassword(pw);
-                await updateDoc(doc(db, 'onboarding_hires', hireId), { portalAuth });
+                // A TRANSACTION, not a plain update: a plain write on a stuck
+                // phone sits in the offline queue and can land HOURS later,
+                // replacing a newer password or a manager's reset (Andres
+                // 2026-08-11). A transaction never queues — it either saves
+                // now or fails. Never leave the hire on "Please wait…"
+                // forever: give it 20 s, then say what to do. If it commits
+                // a little later the effect above still lets them in.
+                const ref = doc(db, 'onboarding_hires', hireId);
+                await Promise.race([
+                    watchdogWrite(runTransaction(db, async (t) => { await t.get(ref); t.update(ref, { portalAuth }); })),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('password save timed out (20s)')), 20000)),
+                ]);
                 onUnlock();
             } catch (e) {
-                setErr(tx('Could not save. Try again.', 'No se pudo guardar. Intenta de nuevo.'));
+                const slow = /timed out/.test(e?.message || '');
+                setErr(slow
+                    ? tx('Your connection is too slow to save right now. Check your Wi-Fi or mobile data, then tap the button again.',
+                        'Tu conexión está muy lenta para guardar. Revisa tu Wi-Fi o datos móviles y vuelve a tocar el botón.')
+                    : tx('Could not save. Check your connection and try again.', 'No se pudo guardar. Revisa tu conexión e intenta de nuevo.'));
                 setBusy(false);
+                logError({ error: e, severity: 'warning', feature: 'onboarding-password', meta: { hireId, step: 'create' } }).catch(() => {});
             }
         } else {
             setBusy(true);
             const ok = await verifyPortalPassword(pw, hire.portalAuth);
             if (ok) { onUnlock(); }
-            else { setErr(tx('Wrong password.', 'Contraseña incorrecta.')); setBusy(false); }
+            else {
+                setErr(tx('That isn\'t the password you created. Type the same one you made the first time — or ask your manager to reset it.',
+                    'Esa no es la contraseña que creaste. Escribe la misma que hiciste la primera vez, o pídele a tu gerente que la reinicie.'));
+                setBusy(false);
+            }
         }
     };
+    // When the password was made — so a returning hire knows this screen wants
+    // the SAME password, not a new one.
+    const madeAt = (() => {
+        const t = hire?.portalAuth?.setAt ? new Date(hire.portalAuth.setAt) : null;
+        if (!t || Number.isNaN(t.getTime())) return '';
+        return t.toLocaleString(isEs ? 'es-US' : 'en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    })();
 
     return (
         <CenterCard>
@@ -712,7 +753,10 @@ function OnboardingPasswordGate({ hire, hireId, isEs, onUnlock }) {
                 {mode === 'create'
                     ? tx('This protects your onboarding so only you can open it. You\'ll use it each time you come back.',
                         'Esto protege tu proceso para que solo tú puedas abrirlo. La usarás cada vez que regreses.')
-                    : tx('Enter the password you created to continue.', 'Ingresa la contraseña que creaste para continuar.')}
+                    : (madeAt
+                        ? tx(`You already created a password on ${madeAt}. Type that same password (not a new one).`,
+                            `Ya creaste una contraseña el ${madeAt}. Escribe esa misma contraseña (no una nueva).`)
+                        : tx('Enter the password you created to continue.', 'Ingresa la contraseña que creaste para continuar.'))}
             </p>
             <input
                 type="password"

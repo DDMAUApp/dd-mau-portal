@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import {
     computeCrossLocOt, applyCrossOt, parsePeriodRange, sundayKey, saturdayOf, clockFetchRange, periodDayCount,
 } from '../crossLocOt';
+import { otMathText } from '../otMath';
 
 // One-week-ish period. 2026-08-10 is a Monday; weeks run SUN–SAT, so this
 // period's days all fall in the week of Sun 2026-08-09 (Sat 8/15 settles it)
@@ -364,32 +365,73 @@ describe('CROSS OT is flagged for the accountant', () => {
     };
     const text = (c) => String(c.value ?? '');
 
-    it('orange row + ACTION NEEDED + OT-cell note + sheet title on PayrollExport; TIP sheet flagged too', async () => {
+    // Andrew 2026-12-02: one OT number (Toast OT + cross-store OT) with the
+    // math beside it — no separate CROSS OT column to add up by hand.
+    it('OT HRS holds ALL overtime, OT MATH explains it (PayrollExport + TIP sheet)', async () => {
         const adjusted = applyCrossOt({ MH: toastEmps }, [{ key: 'ev', location: 'MH', hours: 35.18, total_cents: 100263 }]).MH;
         const res = runLocation('MH', adjusted, masterData, 0, 0, 50, [], null);
         const wb = await buildPayrollWorkbook(res);
         const ws = wb.getWorksheet('PayrollExport');
-        expect(text(ws.getCell('G2'))).toBe('ACTION NEEDED');
-        expect(text(ws.getCell('A1'))).toMatch(/1 PERSON HAS CROSS-STORE OVERTIME/);
+        expect(text(ws.getCell('D2'))).toBe('OT HRS');
+        expect(text(ws.getCell('E2'))).toBe('OT MATH');
+        expect(text(ws.getCell('A1'))).toMatch(/OT HRS includes cross-store overtime for 1 person/);
         let ev = null; let ab = null;
         ws.eachRow((row, n) => { const nm = text(row.getCell(2)); if (nm.startsWith('Velasquez')) ev = n; if (nm.startsWith('Bee')) ab = n; });
-        expect(text(ws.getCell(ev, 5))).toBe('35.18');
-        expect(text(ws.getCell(ev, 7))).toMatch(/OVERTIME: pay the 35\.18h CROSS OT hrs as OVERTIME \(1\.5×\) = \$1,002\.63/);
-        expect(ws.getCell(ev, 4).note).toMatch(/Not the whole overtime/);
-        expect(ws.getCell(ev, 2).fill.fgColor.argb).toBe('FFFFC000');
-        expect(ws.getCell(ab, 2).fill).toBeUndefined();               // normal rows untouched
-        expect(text(ws.getCell(ab, 7))).toBe('');
+        expect(ws.getCell(ev, 3).value).toBe(42.71);                  // 77.89 − 35.18 regular
+        expect(ws.getCell(ev, 4).value).toBe(35.18);                  // ALL overtime in OT HRS
+        expect(text(ws.getCell(ev, 5))).toBe('35.18h cross-store OT (over 40 hrs/week counting both stores) × $28.50 = $1,002.63');
+        expect(ws.getCell(ev, 4).note).toMatch(/Includes 35\.18h cross-store overtime/);
+        expect(ws.getCell(ab, 4).value).toBe(0);                      // normal rows untouched
+        expect(text(ws.getCell(ab, 5))).toBe('');
+        expect(ws.getCell(ab, 4).fill).toBeUndefined();
         const tip = wb.getWorksheet('MH TIP');
         let tr = null; tip.eachRow((row, n) => { if (text(row.getCell(2)).toLowerCase() === 'emerson') tr = n; });
-        expect(tip.getCell(tr, 5).note).toMatch(/35\.18h CROSS OT/);
-        expect(tip.getCell(tr, 19).fill.fgColor.argb).toBe('FFFFC000');
+        expect(tip.getCell(tr, 4).value).toBe(42.71);
+        expect(tip.getCell(tr, 5).value).toBe(35.18);                 // OT HRS = all overtime
+        expect(tip.getCell(tr, 6).value).toBe(77.89);                 // REG + OT = TOTAL
+        expect(tip.getCell(tr, 10).value).toBe(1002.63);              // OT PAY = all overtime pay
+        expect(text(tip.getCell(tr, 19))).toMatch(/35\.18h cross-store OT .* = \$1,002\.63/);
+        expect(tip.getCell(tr, 20).value).toBeNull();                 // old CROSS OT PAY column gone
     });
 
-    it('a store with no cross OT keeps the plain title and no flags', async () => {
+    it('Toast OT + cross-store OT add into one number (Yency 11/16–11/29 shape)', async () => {
+        const md = {
+            employees: [{ key: 'yg', first: 'Yency', last: 'Guzman', section: 'BOH', rate: 16, no_tip: false, direct_deposit: true }],
+            salary: [], errors: [],
+        };
+        md.by_key = { yg: md.employees[0] };
+        const emps = { yg: { toast_name: 'Guzman, Yency', first: 'Yency', last: 'Guzman', reg_hours: 57.38, ot_hours: 7.43, toast_rate: 16, lines: [] } };
+        const adjusted = applyCrossOt({ WG: emps }, [{ key: 'yg', location: 'WG', hours: 8.92, total_cents: 14272 + 7136 }]).WG;
+        const res = runLocation('WG', adjusted, md, 0, 0, 50, [], null);
+        const row = res.sections.BOH.rows[0];
+        expect(row.reg_hours).toBe(48.46);
+        expect(row.total_hours).toBe(64.81);
+        const wb = await buildPayrollWorkbook(res);
+        const ws = wb.getWorksheet('PayrollExport');
+        let yr = null; ws.eachRow((r, n) => { if (text(r.getCell(2)).startsWith('Guzman')) yr = n; });
+        expect(ws.getCell(yr, 4).value).toBe(16.35);                  // 7.43 + 8.92
+        expect(text(ws.getCell(yr, 5))).toBe('7.43h Webster OT + 8.92h cross-store OT (over 40 hrs/week counting both stores) = 16.35h × $24.00 = $392.40');
+        const tip = wb.getWorksheet('WG TIP');
+        let tr = null; tip.eachRow((r, n) => { if (text(r.getCell(2)).toLowerCase() === 'yency') tr = n; });
+        expect(tip.getCell(tr, 5).value).toBe(16.35);
+        expect(tip.getCell(tr, 10).value).toBe(392.40);
+        expect(tip.getCell(tr, 4).value + tip.getCell(tr, 5).value).toBeCloseTo(tip.getCell(tr, 6).value, 6);
+        // money unchanged: total comp still = reg + Toast OT + cross OT
+        expect(row.comp_cents).toBe(row.reg_cents + row.ot_cents + row.xot_cents + row.tip_cents);
+        expect(row.ot_cents + row.xot_cents).toBe(39240);
+    });
+
+    it('different rates → shows the dollar amount instead of a flat hours × 1.5 × rate', () => {
+        const row = { rate: 17.5, multi_rate: true, ot_hours: 2, ot_cents: 5000, xot_hours: 3, xot_cents: 8100 };
+        expect(otMathText(row, 'MH')).toMatch(/^2h Maryland OT \+ 3h cross-store OT .* = 5h → \$131\.00 OT pay \(\$50\.00 \+ \$81\.00 cross-store/);
+        expect(otMathText({ rate: 16, ot_hours: 3, ot_cents: 7200 }, 'WG')).toBeNull(); // no cross OT → nothing to explain
+    });
+
+    it('a store with no cross OT keeps the plain title and no OT MATH', async () => {
         const res = runLocation('WG', toastEmps, masterData, 0, 0, 50, [], null);
         const ws = (await buildPayrollWorkbook(res)).getWorksheet('PayrollExport');
-        expect(text(ws.getCell('A1'))).not.toMatch(/CROSS-STORE OVERTIME \(orange/);
-        let flagged = 0; ws.eachRow((row, n) => { if (n > 2 && text(row.getCell(7))) flagged++; });
+        expect(text(ws.getCell('A1'))).toBe('WEBSTER GROVES – PAYROLL EXPORT');
+        let flagged = 0; ws.eachRow((row, n) => { if (n > 2 && text(row.getCell(5))) flagged++; });
         expect(flagged).toBe(0);
     });
 });

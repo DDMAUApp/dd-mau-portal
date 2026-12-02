@@ -9,6 +9,7 @@
 
 import { d, fmtG, money2, round2 } from './cents.js';
 import { describe as describeExtra } from './extras.js';
+import { otMathText, otTotals } from './otMath.js';
 
 const LOCATION_NAMES = { WG: 'WEBSTER GROVES', MH: 'MARYLAND HEIGHTS' };
 
@@ -26,11 +27,13 @@ const FILL_TOT = FILL('FCE4D6');
 const FILL_RED = FILL('FFC7CE');
 const FILL_YEL = FILL('FFF2CC');
 const FILL_GRN = FILL('C6EFCE');
-// Cross-store overtime flag (Andrew 2026-11-19: Emerson's OT HRS showed 0 —
-// "the accountant can easily miss the extra overtime"). Bright orange so it
-// reads as "act on this row", distinct from the red rate-override fill.
-const FILL_XOT = FILL('FFC000');
-const F_XOT = { bold: true, color: { argb: argb('9C0006') } };
+// Cross-store overtime (Andrew 2026-12-02): OT HRS / OT PAY hold the COMBINED
+// overtime (Toast's per-store OT + cross-store OT) and an OT MATH cell beside
+// it shows how it adds up. Light orange marks rows that include cross-store
+// OT so the math is easy to find — the number itself is complete.
+const FILL_XOT = FILL('FCE4B6');
+const F_MATH = { italic: true, size: 9, color: { argb: argb('7F4F00') } };
+const WRAP = { wrapText: true, vertical: 'top' };
 const THIN = { style: 'thin', color: { argb: argb('B0B0B0') } };
 const BORDER = { top: THIN, left: THIN, bottom: THIN, right: THIN };
 const RED_SIDE = { style: 'medium', color: { argb: argb('C00000') } };
@@ -40,14 +43,14 @@ const MONEY = '#,##0.00';
 const HOURS = '0.00';
 const PCT = '0.0%';
 
-// CROSS OT (2026-08-26): appended as trailing columns 19-20 so every
-// hardcoded column index (1-18) stays untouched. Hours over 40/week
-// COMBINED across both stores, paid ≈1.5× (straight time + FLSA-exact
-// premium) — Toast's own OT column never includes them.
+// OT HRS / OT PAY = ALL overtime: Toast's per-store OT + cross-store OT (hours
+// over 40/week counting both stores, crossLocOt.js). Column 19 = OT MATH, the
+// breakdown for rows that include cross-store OT. Columns 1-18 are unchanged,
+// and REG HRS + OT HRS = TOTAL HRS on every row.
 const TIP_HEADERS = ['RATE', 'FIRST', 'LAST', 'REG HRS', 'OT HRS', 'TOTAL HRS', '% POOL',
     'TIP $', 'REG PAY', 'OT PAY', 'EXTRA PAY', 'HOL HRS', 'HOL PAY',
     'VAC HRS', 'VAC PAY', 'TOTAL COMP', 'EFF RATE', 'DD',
-    'CROSS OT HRS', 'CROSS OT PAY'];
+    'OT MATH'];
 
 const fmtHrs = (h) => `${fmtG(round2(Number(h) || 0))}h`;
 function cell(ws, r, col) { return ws.getRow(r).getCell(col); }
@@ -64,9 +67,9 @@ async function newWorkbook() {
 // ─────────────────────────────────── PayrollExport ───────────────────────────────────
 function writeExportSheet(ws, res) {
     const locName = LOCATION_NAMES[res.location];
-    ws.getCell('A1').value = `${locName} – PAYROLL EXPORT (REG/OT as on the Toast export; CROSS OT = combined-store overtime moved out of REGULAR)`;
+    ws.getCell('A1').value = `${locName} – PAYROLL EXPORT`;
     ws.getCell('A1').font = F_TITLE;
-    const hdrs = ['LOCATION', 'EMPLOYEE NAME', 'REGULAR HRS', 'OT HRS', 'CROSS OT HRS', 'JOBS (if merged)', 'ACTION NEEDED'];
+    const hdrs = ['LOCATION', 'EMPLOYEE NAME', 'REGULAR HRS', 'OT HRS', 'OT MATH', 'JOBS (if merged)'];
     hdrs.forEach((h, i) => {
         const c = cell(ws, 2, i + 1);
         c.value = h; c.font = F_HDR; c.fill = FILL_HDR; c.border = BORDER;
@@ -84,46 +87,43 @@ function writeExportSheet(ws, res) {
         cell(ws, r, 1).value = locName;
         cell(ws, r, 2).value = row.toast_name == null ? null : row.toast_name;
         const rc = cell(ws, r, 3); rc.value = row.reg_hours; rc.numFmt = HOURS;
-        const oc = cell(ws, r, 4); oc.value = row.ot_hours; oc.numFmt = HOURS;
-        if (row.xot_hours) { const xc = cell(ws, r, 5); xc.value = row.xot_hours; xc.numFmt = HOURS; }
+        const oc = cell(ws, r, 4); oc.value = row.xot_hours ? otTotals(row).hours : row.ot_hours; oc.numFmt = HOURS;
         if (row.merge_detail) cell(ws, r, 6).value = row.merge_detail;
-        if (row.xot_hours) {
+        const math = otMathText(row, res.location);
+        if (math) {
             xotPeople.push(row.toast_name);
-            for (let ci = 1; ci <= 7; ci++) cell(ws, r, ci).fill = FILL_XOT;
-            const pay = row.xot_cents ? ` = $${money2(d(row.xot_cents))}` : '';
-            const act = cell(ws, r, 7);
-            act.value = `⚠ OVERTIME: pay the ${fmtHrs(row.xot_hours)} CROSS OT hrs as OVERTIME (1.5×)${pay}. `
-                + `OT HRS shows ${fmtHrs(row.ot_hours || 0)} because each store's Toast only sees its own hours.`;
-            act.font = F_XOT;
-            cell(ws, r, 4).note = `Not the whole overtime! Add the ${fmtHrs(row.xot_hours)} CROSS OT hours (column E) — `
-                + 'overtime from working over 40 hrs/week across BOTH stores.';
+            const mc = cell(ws, r, 5); mc.value = math; mc.font = F_MATH; mc.alignment = WRAP;
+            for (const ci of [4, 5]) cell(ws, r, ci).fill = FILL_XOT;
+            oc.font = F_BOLD;
+            oc.note = `Includes ${fmtHrs(row.xot_hours)} cross-store overtime (over 40 hrs/week counting both stores). `
+                + 'This is the full overtime — pay all of it as overtime. Math in OT MATH.';
         }
         r += 1;
     }
     if (xotPeople.length) {
         const n = xotPeople.length;
-        ws.getCell('A1').value = `${locName} – PAYROLL EXPORT — ⚠ ${n} ${n === 1 ? 'PERSON HAS' : 'PEOPLE HAVE'} `
-            + 'CROSS-STORE OVERTIME (orange rows): pay CROSS OT HRS as overtime — it is NOT in the OT HRS column';
-        ws.getCell('A1').font = { ...F_TITLE, color: { argb: argb('C00000') } };
+        ws.getCell('A1').value = `${locName} – PAYROLL EXPORT — OT HRS includes cross-store overtime for ${n} `
+            + `${n === 1 ? 'person' : 'people'} (shaded; see OT MATH)`;
     }
-    setWidths(ws, { 1: 20, 2: 28, 3: 13, 4: 10, 5: 13, 6: 50, 7: xotPeople.length ? 75 : 16 });
+    setWidths(ws, { 1: 20, 2: 28, 3: 13, 4: 10, 5: xotPeople.length ? 60 : 12, 6: 50 });
     ws.views = [{ state: 'frozen', ySplit: 2 }]; // freeze_panes 'A3'
 }
 
 // ─────────────────────────────────── TIP sheet ───────────────────────────────────
-function tipRow(ws, r, row) {
+function tipRow(ws, r, row, loc) {
+    const ot = otTotals(row);
+    const math = otMathText(row, loc);
     const vals = [
         [row.rate, MONEY], [row.display_first, null], [row.display_last, null],
-        [row.reg_hours, HOURS], [row.ot_hours, HOURS], [row.total_hours, HOURS],
+        [row.reg_hours, HOURS], [ot.hours, HOURS], [row.total_hours, HOURS],
         [row.pool_pct / 100.0, PCT], [d(row.tip_cents), MONEY],
-        [d(row.reg_cents), MONEY], [d(row.ot_cents), MONEY],
+        [d(row.reg_cents), MONEY], [d(ot.cents), MONEY],
         [row.extra_cents ? d(row.extra_cents) : null, MONEY],
         [row.hol_hours || null, HOURS], [row.hol_cents ? d(row.hol_cents) : null, MONEY],
         [row.vac_hours || null, HOURS], [row.vac_cents ? d(row.vac_cents) : null, MONEY],
         [d(row.comp_cents), MONEY], [row.eff_rate, MONEY],
         [row.direct_deposit ? 'DD' : null, null],
-        [row.xot_hours || null, HOURS],
-        [row.xot_cents ? d(row.xot_cents) : null, MONEY],
+        [math, null],
     ];
     vals.forEach(([val, fmt], i) => {
         const c = cell(ws, r, i + 1);
@@ -155,15 +155,11 @@ function tipRow(ws, r, row) {
         cell(ws, r, 16).note = row.extras.join('\n');
         if (row.extra_cents < 0) cell(ws, r, 11).font = F_RED;
     }
-    if (row.xot_hours) {
-        for (const ci of [5, 19, 20]) cell(ws, r, ci).fill = FILL_XOT;
-        cell(ws, r, 5).note = `Not the whole overtime! + ${fmtHrs(row.xot_hours)} CROSS OT hrs (column S) — `
-            + 'over 40 hrs/week across BOTH stores. Pay them as overtime.';
-    }
-    if (row.xot_cents) {
-        cell(ws, r, 20).note = 'Cross-store overtime: hours over 40/week COMBINED across both stores. '
-            + 'Paid straight time + the FLSA-exact premium (≈1.5×). These hours were moved out of '
-            + "REG HRS and are NOT in Toast's per-store OT column.";
+    if (math) {
+        for (const ci of [5, 10, 19]) cell(ws, r, ci).fill = FILL_XOT;
+        cell(ws, r, 19).font = F_MATH;
+        cell(ws, r, 5).note = `Includes ${fmtHrs(row.xot_hours)} cross-store overtime (over 40 hrs/week counting both stores). `
+            + 'Full overtime — math in OT MATH (column S).';
     }
 }
 
@@ -196,11 +192,10 @@ function extraDetailRows(ws, r, row) {
 function totalsRow(ws, r, label, tot) {
     const lab = cell(ws, r, 1); lab.value = label; lab.font = F_BOLD;
     const cols = [
-        [4, tot.reg_hours, HOURS], [5, tot.ot_hours, HOURS], [6, tot.total_hours, HOURS],
-        [8, d(tot.tip_cents), MONEY], [9, d(tot.reg_cents), MONEY], [10, d(tot.ot_cents), MONEY],
+        [4, tot.reg_hours, HOURS], [5, round2(tot.ot_hours + (tot.xot_hours || 0)), HOURS], [6, tot.total_hours, HOURS],
+        [8, d(tot.tip_cents), MONEY], [9, d(tot.reg_cents), MONEY], [10, d(tot.ot_cents + (tot.xot_cents || 0)), MONEY],
         [11, d(tot.extra_cents), MONEY], [12, tot.hol_hours, HOURS], [13, d(tot.hol_cents), MONEY],
         [14, tot.vac_hours, HOURS], [15, d(tot.vac_cents), MONEY], [16, d(tot.comp_cents), MONEY],
-        [19, tot.xot_hours || 0, HOURS], [20, d(tot.xot_cents || 0), MONEY],
     ];
     for (const [ci, val, fmt] of cols) {
         const c = cell(ws, r, ci);
@@ -244,7 +239,7 @@ function writeTipSheet(ws, res) {
         });
         r += 1;
         for (const row of data.rows) {
-            tipRow(ws, r, row);
+            tipRow(ws, r, row, loc);
             r += 1;
             r = jobDetailRows(ws, r, row);
             r = extraDetailRows(ws, r, row);
@@ -307,8 +302,8 @@ function writeTipSheet(ws, res) {
     setWidths(ws, {
         1: 9, 2: 14, 3: 16, 4: 9, 5: 8, 6: 10, 7: 8, 8: 10, 9: 10, 10: 9, 11: 10,
         12: 8, 13: 9, 14: 8, 15: 9, 16: 12, 17: 9, 18: 5,
-        // 19-20: CROSS OT columns; 21: spacer; 22-23: tips summary box.
-        19: 12, 20: 12, 21: 2, 22: 12, 23: 14,
+        // 19: OT MATH; 20-21: spacer; 22-23: tips summary box (stays at V/W).
+        19: 40, 20: 2, 21: 2, 22: 12, 23: 14,
     });
     ws.views = [{ state: 'frozen', xSplit: 3, ySplit: 5 }]; // freeze_panes 'D6'
 }

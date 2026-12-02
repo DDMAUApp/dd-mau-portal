@@ -343,7 +343,7 @@ export function computeCrossLocOt({ period, employees, masters, cards }) {
                 checksByLoc[loc].push(check(`xot:topup:${key}:${loc}`, 'warn',
                     `${name}: ${fmtG(hrs)}h CROSS OT at ${loc} (+$${money2(premiumCents / 100)} over regular)`,
                     `Combined weeks put them over 40h: ${weekMath}. The over-40 hours worked at ${loc} pay ${loc}'s own rate — ` +
-                    `${fmtG(hrs)}h moved from REGULAR to the CROSS OT column: $${money2(totalCents / 100)} ($${fmtG(rateOf[loc])} × 1.5).`));
+                    `${fmtG(hrs)}h moved from REGULAR into OVERTIME (added to the OT column, math shown under the person): $${money2(totalCents / 100)} ($${fmtG(rateOf[loc])} × 1.5).`));
             } else {
                 // That store's check doesn't have the regular hours to move
                 // (pathological) — exact premium as EXTRA PAY so the money

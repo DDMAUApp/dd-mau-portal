@@ -39,6 +39,7 @@ import { db } from '../../firebase';
 import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
 import { cardHours } from '../../data/timecards';
 import { computeCrossLocOt, applyCrossOt, normCardKey, parsePeriodRange, clockFetchRange } from '../../data/payroll/crossLocOt.js';
+import { otMathText, otTotals } from '../../data/payroll/otMath.js';
 
 const LOCS = ['WG', 'MH'];
 const LOC_NAMES = { WG: 'Webster Groves', MH: 'Maryland Heights' };
@@ -1555,7 +1556,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                     <div key={sec} className="mb-2 overflow-x-auto">
                                         <div className="text-[11px] font-bold text-dd-green">{sec} — pool {money(res.sections[sec].pool_cents)}</div>
                                         <table className="w-full text-[11px]">
-                                            <thead><tr className="text-left text-dd-text-2"><th className="pr-2">Person</th><th className="text-right px-1">Rate</th><th className="text-right px-1">Hrs</th><th className="text-right px-1">Tips</th><th className="text-right px-1">Reg</th><th className="text-right px-1">OT</th><th className="text-right px-1" title="Cross-store overtime — hours over 40/week combined across both stores (straight time + FLSA premium, ≈1.5×)">Cross OT</th><th className="text-right px-1">Extra</th><th className="text-right px-1">TOTAL</th><th>DD</th></tr></thead>
+                                            <thead><tr className="text-left text-dd-text-2"><th className="pr-2">Person</th><th className="text-right px-1">Rate</th><th className="text-right px-1">Hrs</th><th className="text-right px-1">Tips</th><th className="text-right px-1">Reg</th><th className="text-right px-1" title="All overtime: this store's Toast OT plus any cross-store OT (over 40 hrs/week counting both stores) — math shown under the person">OT</th><th className="text-right px-1">Extra</th><th className="text-right px-1">TOTAL</th><th>DD</th></tr></thead>
                                             <tbody>
                                                 {res.sections[sec].rows.map((r) => (
                                                     <Fragment key={r.key}>
@@ -1565,12 +1566,16 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                                         <td className="text-right px-1">{h2(r.total_hours)}</td>
                                                         <td className="text-right px-1">{money(r.tip_cents)}</td>
                                                         <td className="text-right px-1">{money(r.reg_cents)}</td>
-                                                        <td className="text-right px-1">{money(r.ot_cents)}</td>
-                                                        <td className="text-right px-1 text-amber-800 font-bold">{r.xot_cents ? `${h2(r.xot_hours)}h · ${money(r.xot_cents)}` : ''}</td>
+                                                        <td className={`text-right px-1 ${r.xot_hours ? 'text-amber-800 font-bold' : ''}`}>{r.xot_hours ? `${h2(otTotals(r).hours)}h · ${money(otTotals(r).cents)}` : money(r.ot_cents)}</td>
                                                         <td className={`text-right px-1 ${r.extra_cents < 0 ? 'text-red-600' : ''}`}>{r.extra_cents ? money(r.extra_cents) : ''}</td>
                                                         <td className="text-right px-1 font-bold">{money(r.comp_cents)}</td>
                                                         <td>{r.direct_deposit ? 'DD' : ''}</td>
                                                     </tr>
+                                                    {r.xot_hours ? (
+                                                        <tr className="bg-amber-50 text-amber-900">
+                                                            <td colSpan={9} className="pl-3 pr-2 pb-1 italic" data-testid={`otmath-${r.key}`}>↳ OT math: {otMathText(r, loc)}</td>
+                                                        </tr>
+                                                    ) : null}
                                                     {r.multi_rate && r.job_pay && r.job_pay.lines.filter((l) => l.reg_hours + l.ot_hours > 0).map((l) => (
                                                         <tr key={`${r.key}:${l.key}:${l.rate}`} className="bg-amber-50 text-dd-text-2 italic">
                                                             <td className="pr-2 pl-3">↳ {l.job}</td>
@@ -1579,7 +1584,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                                             <td></td>
                                                             <td className="text-right px-1">{r.xot_hours ? '' : money(Math.round(l.rate * l.reg_hours * 100))}</td>
                                                             <td className="text-right px-1">{l.ot_hours ? `${h2(l.ot_hours)}h` : ''}</td>
-                                                            <td colSpan={4}></td>
+                                                            <td colSpan={3}></td>
                                                         </tr>
                                                     ))}
                                                     </Fragment>
@@ -1588,8 +1593,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                                     <td>TOTAL {sec}</td><td></td><td className="text-right px-1">{h2(res.sections[sec].totals.total_hours)}</td>
                                                     <td className="text-right px-1">{money(res.sections[sec].totals.tip_cents)}</td>
                                                     <td className="text-right px-1">{money(res.sections[sec].totals.reg_cents)}</td>
-                                                    <td className="text-right px-1">{money(res.sections[sec].totals.ot_cents)}</td>
-                                                    <td className="text-right px-1 text-amber-800">{res.sections[sec].totals.xot_cents ? money(res.sections[sec].totals.xot_cents) : ''}</td>
+                                                    <td className="text-right px-1">{money(res.sections[sec].totals.ot_cents + (res.sections[sec].totals.xot_cents || 0))}</td>
                                                     <td className="text-right px-1">{money(res.sections[sec].totals.extra_cents)}</td>
                                                     <td className="text-right px-1">{money(res.sections[sec].totals.comp_cents)}</td><td></td>
                                                 </tr>
