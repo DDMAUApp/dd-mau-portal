@@ -824,7 +824,7 @@ function isSensitiveField(field) {
     return /\bssn\b|social\s*security|\btin\b/.test(label);
 }
 
-function FieldInput({ field, value, onChange, onOpenSig, signerName, signedAtMs, isEs }) {
+export function FieldInput({ field, value, onChange, onOpenSig, signerName, signedAtMs, isEs }) {
     const tx = (en, es) => (isEs ? es : en);
     const style = {
         left: `${field.x * 100}%`,
@@ -904,7 +904,9 @@ function FieldInput({ field, value, onChange, onOpenSig, signerName, signedAtMs,
     // and autoComplete 'new-password' so the browser won't cache the SSN.
     const sensitive = isSensitiveField(field);
     const inputType = field.type === 'date' ? 'date' : 'text';
+    const label = displayFieldLabel(field, isEs ? 'es' : 'en');
     return (
+        <>
         <input
             type={inputType}
             inputMode={sensitive ? 'numeric' : undefined}
@@ -933,10 +935,18 @@ function FieldInput({ field, value, onChange, onOpenSig, signerName, signedAtMs,
             //     printed label underneath.
             // Border colour change (amber → green) is preserved as the
             // secondary fill-state cue.
-            className={`absolute border rounded px-1 text-[11px] ${
+            //
+            // 2026-12-02 — Andrew: "the orange bubble covers the name word …
+            // i want a smaller bubble that doesnt cover the word". An EMPTY
+            // field no longer draws a box or placeholder text over the PDF:
+            // it's see-through with a thin blue line along the bottom (where
+            // to type) plus a small blue ✎ bubble at the right end (sibling
+            // below). Tapping it tints the field light blue while typing.
+            // Filled fields keep the green border so done ones stand out.
+            className={`peer absolute rounded px-1 text-[11px] outline-none ${
                 value
-                    ? 'border-green-500 bg-yellow-50/70'
-                    : 'border-amber-500 bg-yellow-50/15 placeholder-amber-700/60'
+                    ? 'border border-green-500 bg-white/75'
+                    : 'border-0 border-b-2 border-blue-500/70 rounded-none bg-transparent focus:bg-blue-50/40 focus:ring-2 focus:ring-blue-400/60 focus:rounded'
             }`}
             // iOS Safari (and some Android browsers) enforce a UA min-height
             // (~32–36px) on text/date inputs to keep them tappable. That
@@ -969,7 +979,25 @@ function FieldInput({ field, value, onChange, onOpenSig, signerName, signedAtMs,
             // read "top something". displayFieldLabel humanizes it AT RENDER
             // TIME and translates it when the hire is in Spanish — so templates
             // detected before this fix are repaired with no re-detection.
-            placeholder={displayFieldLabel(field, isEs ? 'es' : 'en')} />
+            // No placeholder text any more — it drew over the printed word on
+            // the form. The label stays available to screen readers / long-press.
+            aria-label={label}
+            title={label} />
+        {!value && (
+            // Small blue "fill me" bubble in the BOTTOM-RIGHT corner of the
+            // field — printed labels sit top-left (boxed forms) or to the left
+            // of the line (Name ____), so this corner is the one place that's
+            // blank on both. Taps pass through to the input.
+            <span aria-hidden="true" data-testid="fill-bubble"
+                className="absolute pointer-events-none z-10 flex items-center justify-center rounded-full bg-blue-600 text-white shadow-sm [.peer:focus+&]:hidden"
+                style={{
+                    left: `${(field.x + field.w) * 100}%`,
+                    top: `${(field.y + field.h) * 100}%`,
+                    transform: 'translate(-120%, -125%)',
+                    width: 14, height: 14, fontSize: 9, lineHeight: 1,
+                }}>✎</span>
+        )}
+        </>
     );
 }
 
