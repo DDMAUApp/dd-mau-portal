@@ -53,6 +53,9 @@ describe('OnboardingPasswordGate', () => {
         render(<OnboardingPasswordGate hire={{}} hireId="h1" isEs onUnlock={onUnlock} />);
         typeCreate('rodrigo1');
         expect(await screen.findByRole('button', { name: /Espera/ })).toBeTruthy();
+        // Hashing is async (Web Crypto) — the 20 s timer only starts once the
+        // save does, so wait for that before moving the clock (CI is slower).
+        await vi.waitFor(() => expect(txMock).toHaveBeenCalled());
         await act(async () => { vi.advanceTimersByTime(20500); });
         expect(await screen.findByText(/Tu conexión está muy lenta/)).toBeTruthy();
         expect(screen.getByRole('button', { name: /Crear y continuar/ }).disabled).toBe(false);
@@ -66,6 +69,9 @@ describe('OnboardingPasswordGate', () => {
         const onUnlock = vi.fn();
         const { rerender } = render(<OnboardingPasswordGate hire={{}} hireId="h1" isEs onUnlock={onUnlock} />);
         typeCreate('rodrigo1');
+        // Hashing is async (Web Crypto) — the 20 s timer only starts once the
+        // save does, so wait for that before moving the clock (CI is slower).
+        await vi.waitFor(() => expect(txMock).toHaveBeenCalled());
         await act(async () => { vi.advanceTimersByTime(20500); });
         // Live listener now delivers the stored password (same one he typed).
         const landed = await hashPortalPassword('rodrigo1');
