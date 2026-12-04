@@ -52,6 +52,7 @@ import {
     docDeadlineState, effectiveDocDescription, effectiveDaysFromHire,
     pinFromPhone,
 } from '../data/onboarding';
+import { pickFillableTemplate } from '../data/onboardingRequired';
 import {
     POSITIONS, LOCATIONS, DESIRED_HOURS,
     EXPERIENCE_YEARS, DISTANCE_OPTIONS, TRANSPORT_OPTIONS,
@@ -1525,18 +1526,18 @@ function DocReviewRow({ doc: docDef, hire, isEs, staffName, docOverrides, templa
     // marking Section 2 boxes in the template editor didn't light up the
     // button on already-open hire rows until a full page reload (Andrew
     // 2026-07-09: template edits must go live everywhere, no re-send).
-    // Uses the NEWEST fillable template — the same one the fill modal loads.
+    // Uses the same template the fill modal loads (pickFillableTemplate).
     const [employerFillOpen, setEmployerFillOpen] = useState(false);
     const hasEmployerFields = useMemo(() => {
         if (docDef.kind !== 'template') return false;
-        let chosen = null;
-        for (const t of templates || []) {
-            if (t.forDocId !== docDef.id) continue;
-            if ((t.mode || 'fillable') !== 'fillable') continue;
-            if (!chosen || (t.updatedAt || '') > (chosen.updatedAt || '')) chosen = t;
-        }
+        const chosen = pickFillableTemplate(templates, {
+            docId: docDef.id,
+            lang: hire?.preferredLanguage === 'es' ? 'es' : 'en',
+            templateId: hire?.checklist?.[docDef.id]?.templateId || '',
+            submitted: true,
+        });
         return !!chosen && (chosen.fields || []).some(f => f.filledBy === 'employer');
-    }, [templates, docDef.id, docDef.kind]);
+    }, [templates, docDef.id, docDef.kind, hire?.preferredLanguage, hire?.checklist]);
 
     const [viewingOlder, setViewingOlder] = useState(null);
 

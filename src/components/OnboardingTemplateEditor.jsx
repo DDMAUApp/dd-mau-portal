@@ -823,17 +823,26 @@ export default function OnboardingTemplateEditor({
                             )}
 
                             {/* REQUIRED / OPTIONAL toggle — only meaningful for
-                                hire-filled fields. Static is admin-prefilled
-                                and employer is filled-after-submit, so neither
-                                blocks the hire's submit either way. Default
-                                = required (back-compat — fields predating
-                                this toggle have no `required` property and
-                                the hire-side validate() treats undefined as
-                                required). Long forms like I-9 have dozens of
+                                hire- and employer-filled fields (employer ones
+                                block the manager's Finalize). Only an explicit
+                                `required: true` blocks; undefined = optional.
+                                Checkboxes block only through a group rule.
+                                Long forms like I-9 have dozens of
                                 "if applicable" blanks; without this toggle
                                 the hire couldn't submit until every box was
                                 filled in. */}
-                            {(selected.filledBy || 'hire') === 'hire' && selected.type !== 'sig_stamp' && (
+                            {(() => {
+                                const rule = (initialTemplate?.rules || []).find(r =>
+                                    (r.type === 'one' && (r.options || []).some(o => o.id === selected.id))
+                                    || (r.type === 'when' && (r.anyOf || []).includes(selected.id)));
+                                return rule ? (
+                                    <p className="text-[11px] rounded bg-blue-50 border border-blue-200 text-blue-900 p-2">
+                                        ✱ {tx('Required by a group rule: ', 'Obligatorio por regla de grupo: ')}
+                                        {isEs ? rule.title?.es : rule.title?.en}
+                                    </p>
+                                ) : null;
+                            })()}
+                            {(selected.filledBy || 'hire') !== 'static' && selected.type !== 'sig_stamp' && selected.type !== 'checkbox' && (
                                 <div>
                                     <label className="text-[10px] font-bold text-gray-500 block mb-1">
                                         {tx('Required to submit?', '¿Obligatorio?')}
@@ -842,7 +851,7 @@ export default function OnboardingTemplateEditor({
                                         <button type="button"
                                             onClick={() => updateField(selected.id, { required: true })}
                                             className={`py-1.5 rounded text-[11px] font-bold border ${
-                                                selected.required !== false
+                                                selected.required === true
                                                     ? 'bg-red-100 text-red-700 border-red-300'
                                                     : 'bg-white text-gray-500 border-gray-300 hover:bg-gray-50'
                                             }`}>
@@ -851,7 +860,7 @@ export default function OnboardingTemplateEditor({
                                         <button type="button"
                                             onClick={() => updateField(selected.id, { required: false })}
                                             className={`py-1.5 rounded text-[11px] font-bold border ${
-                                                selected.required === false
+                                                selected.required !== true
                                                     ? 'bg-gray-200 text-gray-700 border-gray-400'
                                                     : 'bg-white text-gray-500 border-gray-300 hover:bg-gray-50'
                                             }`}>

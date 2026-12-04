@@ -1048,7 +1048,7 @@ export function DocCard({ doc, hire, hireId, isEs, isLocked, docOverrides, onSav
                                 hireId={hireId}
                                 isEs={isEs}
                                 isLocked={isLocked}
-                                onSubmitted={() => onSetStatus(doc.id, DOC_STATUS.SUBMITTED, { submittedAt: new Date().toISOString() })}
+                                onSubmitted={(extra) => onSetStatus(doc.id, DOC_STATUS.SUBMITTED, { submittedAt: new Date().toISOString(), ...(extra || {}) })}
                                 onStart={() => onSetStatus(doc.id, DOC_STATUS.STARTED)} />
                         </ReactSuspense>
                     ) : doc.kind === 'form' ? (
@@ -1080,7 +1080,7 @@ export function DocCard({ doc, hire, hireId, isEs, isLocked, docOverrides, onSav
                                 hireId={hireId}
                                 isEs={isEs}
                                 isLocked={isLocked}
-                                onSubmitted={() => onSetStatus(doc.id, DOC_STATUS.SUBMITTED, { submittedAt: new Date().toISOString() })}
+                                onSubmitted={(extra) => onSetStatus(doc.id, DOC_STATUS.SUBMITTED, { submittedAt: new Date().toISOString(), ...(extra || {}) })}
                                 onStart={() => onSetStatus(doc.id, DOC_STATUS.STARTED)} />
                         </ReactSuspense>
                     ) : doc.kind === 'acknowledgment' ? (

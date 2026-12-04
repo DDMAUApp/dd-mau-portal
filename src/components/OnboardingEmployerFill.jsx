@@ -25,13 +25,14 @@
 // version so we have an audit trail of who filled what when (the admin
 // Files expander prunes per-kind, never across — partitionTemplateFiles).
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { db, storage } from '../firebase';
 import { collection, query, where, getDocs, updateDoc, doc, addDoc, serverTimestamp } from 'firebase/firestore';
 import { ref as sref, uploadBytes, getBytes, listAll, getMetadata } from 'firebase/storage';
 import { DOC_STATUS, pickSigStampBox } from '../data/onboarding';
 import ModalPortal from './ModalPortal';
 import { SignatureModal } from './OnboardingFillablePdf';
+import { missingRequired, pickFillableTemplate } from '../data/onboardingRequired';
 
 async function loadPdfJs() {
     const pdfjs = await import('pdfjs-dist');
@@ -104,10 +105,13 @@ export default function OnboardingEmployerFill({
                 if (fillable.length === 0) {
                     throw new Error('No fillable template found for this doc.');
                 }
-                let chosen = fillable[0];
-                for (const data of fillable) {
-                    if ((data.updatedAt || '') > (chosen.updatedAt || '')) chosen = data;
-                }
+                // Same form the hire filled (English vs Spanish W-4 have
+                // different box positions).
+                const chosen = pickFillableTemplate(fillable, {
+                    lang: hire?.preferredLanguage === 'es' ? 'es' : 'en',
+                    templateId: hire?.checklist?.[docDef.id]?.templateId || '',
+                    submitted: true,
+                }) || fillable[0];
                 if (!alive) return;
                 setTemplate(chosen);
 
@@ -193,6 +197,9 @@ export default function OnboardingEmployerFill({
         .filter(f => f.filledBy === 'employer' && f.type !== 'sig_stamp');
 
     const setValue = (fieldId, v) => setValues(prev => ({ ...prev, [fieldId]: v }));
+    const missing = missingRequired(template, values, 'employer');
+    const [showMissing, setShowMissing] = useState(false);
+    const bodyRef = useRef(null);
 
     const submit = async () => {
         if (!template || !pdfBytes) return;
@@ -202,19 +209,15 @@ export default function OnboardingEmployerFill({
         // legitimately BLANK (you fill ONE List A document OR List B+C;
         // every "if any" box is conditional), so requiring all of them
         // made the doc impossible to finalize honestly.
-        const missing = employerFields.filter(f => {
-            if (f.type === 'checkbox') return false;
-            if (f.required !== true) return false;
-            const v = values[f.id];
-            return !v || (typeof v === 'string' && !v.trim());
-        });
-        if (missing.length > 0) {
-            setErr(tx(
-                `Fill ${missing.length} more required field${missing.length === 1 ? '' : 's'} before finalizing.`,
-                `Llena ${missing.length} campo${missing.length === 1 ? '' : 's'} requerido${missing.length === 1 ? '' : 's'} antes de finalizar.`,
-            ));
+        if (missing.count > 0) {
+            setErr('');
+            setShowMissing(true);
+            setTimeout(() => {
+                try { bodyRef.current?.querySelector('[data-missing="1"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* ignore */ }
+            }, 50);
             return;
         }
+        setShowMissing(false);
         // With no required flags set, still refuse an entirely blank
         // finalize — a complete_ PDF with an untouched Section 2 would
         // read as done in the admin list while being federally empty.
@@ -431,7 +434,7 @@ export default function OnboardingEmployerFill({
                     </div>
                     <button onClick={onClose} className="w-9 h-9 rounded-full bg-gray-100 text-gray-600 text-lg flex-shrink-0">×</button>
                 </div>
-                <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                <div ref={bodyRef} className="flex-1 overflow-y-auto p-3 space-y-3">
                     {loading && <p className="text-xs text-gray-500 italic">{tx('Loading…', 'Cargando…')}</p>}
                     {!loading && err && <p className="text-xs text-red-600">{err}</p>}
                     {!loading && template && pageImages.length > 0 && employerFields.length === 0 && (
@@ -456,6 +459,7 @@ export default function OnboardingEmployerFill({
                                             <EmployerFieldInput key={f.id}
                                                 field={f}
                                                 value={values[f.id]}
+                                                missing={showMissing && missing.fieldIds.has(f.id)}
                                                 onChange={(v) => setValue(f.id, v)}
                                                 onOpenSig={() => setSigField(f)}
                                                 isEs={isEs} />
@@ -466,6 +470,14 @@ export default function OnboardingEmployerFill({
                         </>
                     )}
                 </div>
+                {showMissing && missing.count > 0 && (
+                    <p role="alert" className="mx-3 mb-2 text-xs font-bold text-red-700 bg-red-50 border border-red-300 rounded-lg p-2 flex-shrink-0">
+                        {tx(
+                            `${missing.count} required box${missing.count === 1 ? ' is' : 'es are'} still blank — marked in red.`,
+                            missing.count === 1 ? 'Falta 1 casilla obligatoria — marcada en rojo.' : `Faltan ${missing.count} casillas obligatorias — marcadas en rojo.`,
+                        )}
+                    </p>
+                )}
                 <div className="border-t border-gray-200 p-3 flex gap-2 flex-shrink-0">
                     <button onClick={onClose}
                         className="flex-1 py-2 rounded-lg bg-gray-200 text-gray-700 font-bold text-sm">
@@ -491,7 +503,7 @@ export default function OnboardingEmployerFill({
     );
 }
 
-function EmployerFieldInput({ field, value, onChange, onOpenSig, isEs }) {
+function EmployerFieldInput({ field, value, onChange, onOpenSig, isEs, missing = false }) {
     const tx = (en, es) => (isEs ? es : en);
     const style = {
         left: `${field.x * 100}%`,
@@ -503,11 +515,13 @@ function EmployerFieldInput({ field, value, onChange, onOpenSig, isEs }) {
         const signed = value && typeof value === 'string' && value.startsWith('data:image');
         return (
             <button onClick={onOpenSig}
+                data-missing={missing ? '1' : undefined}
                 // Empty-state opacity dropped to /30 so the printed
                 // "Signature of Employer" line underneath stays readable —
                 // same fix as the hire-side signature button.
                 className={`absolute border rounded text-[10px] font-bold flex items-center justify-center transition ${
                     signed ? 'border-green-500 bg-green-100/50'
+                        : missing ? 'border-2 border-red-600 bg-red-100/40'
                         : 'border-purple-500 bg-purple-100/30 animate-pulse'
                 }`}
                 // UA-min-height defeat (see hire-side FieldInput) — Andrew
@@ -545,8 +559,9 @@ function EmployerFieldInput({ field, value, onChange, onOpenSig, isEs }) {
             // covers the label" fix): near-transparent while empty so the
             // printed I-9 label reads through, opaque once filled so the
             // typed text doesn't collide with it.
+            data-missing={missing ? '1' : undefined}
             className={`absolute border rounded px-1 text-[11px] ${
-                value ? 'border-green-500 bg-purple-50/80' : 'border-purple-500 bg-purple-50/20'
+                missing ? 'border-2 border-red-600 bg-red-100/40' : value ? 'border-green-500 bg-purple-50/80' : 'border-purple-500 bg-purple-50/20'
             }`}
             // minHeight/minWidth 0 + lineHeight 1 defeat the UA input
             // min-height; ≥16px font kills iOS Safari's focus auto-zoom.

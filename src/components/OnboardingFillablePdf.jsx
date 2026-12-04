@@ -28,6 +28,7 @@ const updateDoc = (...a) => watchdogWrite(_fsUpdateDoc(...a));
 import { ref as sref, uploadBytes, getDownloadURL, getBytes } from 'firebase/storage';
 import { LOCATION_INFO, pickSigStampBox } from '../data/onboarding';
 import { displayFieldLabel } from '../data/pdfFieldLabels';
+import { missingRequired, applyCheck, activeOneRules, oneRuleSkipped, pickFillableTemplate } from '../data/onboardingRequired';
 
 // Lazy loaders — keep pdfjs + pdf-lib out of the main bundle.
 async function loadPdfJs() {
@@ -206,12 +207,11 @@ export default function OnboardingFillablePdf({
                     setLoading(false);
                     return;
                 }
-                // Pick the most-recently-updated.
-                let chosen = fillable[0];
-                for (const data of fillable) {
-                    if ((data.updatedAt || '') > (chosen.updatedAt || '')) chosen = data;
-                }
+                // Language first, then newest. (Picking newest alone showed
+                // Spanish hires the English W-4 from 8/11 to 12/3/2026.)
+                const chosen = pickFillableTemplate(fillable, { lang: isEs ? 'es' : 'en' });
                 setTemplate(chosen);
+                if (!chosen) setLoading(false);
             },
             (e) => {
                 console.error('template subscription failed', e);
@@ -220,7 +220,7 @@ export default function OnboardingFillablePdf({
             },
         );
         return unsub;
-    }, [docDef.id, reloadKey]);
+    }, [docDef.id, reloadKey, isEs]);
 
     // Seed / merge the values map whenever the template (re)arrives.
     // Static fields are admin-prefilled at template time — they're not
@@ -301,7 +301,11 @@ export default function OnboardingFillablePdf({
         return () => { alive = false; };
     }, [template?.storagePath, reloadKey]);
 
+    // A language switch can swap the PDF mid-render — only the latest run may
+    // paint, or pages of two different forms would mix.
+    const renderRun = useRef(0);
     const renderPages = async (buf) => {
+        const run = ++renderRun.current;
         const pdfjs = await loadPdfJs();
         const pdf = await pdfjs.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
         const total = pdf.numPages;
@@ -316,6 +320,7 @@ export default function OnboardingFillablePdf({
             canvas.height = viewport.height;
             const ctx = canvas.getContext('2d');
             await page.render({ canvasContext: ctx, viewport }).promise;
+            if (run !== renderRun.current) return;
             // JPEG, NOT PNG. Government forms are white-background, so there's no
             // transparency to preserve, and JPEG encodes ~5-10x faster and holds
             // far less memory than a full-page PNG — the slow part on a multi-page
@@ -336,7 +341,9 @@ export default function OnboardingFillablePdf({
     };
 
     const setValue = (fieldId, value) => {
-        setValues(prev => ({ ...prev, [fieldId]: value }));
+        setValues(prev => (typeof value === 'boolean'
+            ? applyCheck(template, prev, fieldId, value)
+            : { ...prev, [fieldId]: value }));
         if (!submitting && typeof onStart === 'function') onStart();
     };
 
@@ -349,34 +356,39 @@ export default function OnboardingFillablePdf({
     //    list is short (name, SSN, signature, date); having admin tick
     //    the small handful is faster than ticking 40+ "if applicable"
     //    boxes as optional.
-    // Checkboxes can be left unchecked (we don't force).
+    // Checkboxes only block through a template `rules` group (check one filing
+    // status, etc.) — see data/onboardingRequired.js.
     //
     // Note: fields predating the required toggle have no `required`
     // property at all — those are now treated as optional under the new
     // default. Admin can re-mark anything that should still block submit.
-    const validate = () => {
-        const missing = (template?.fields || []).filter(f => {
-            if (f.filledBy === 'static') return false;
-            if (f.filledBy === 'employer') return false;
-            if (f.type === 'sig_stamp') return false; // print position, not an input
-            if (f.required !== true) return false;
-            const v = values[f.id];
-            if (f.type === 'checkbox') return false;
-            return !v || (typeof v === 'string' && !v.trim());
-        });
-        return missing;
+    const missing = missingRequired(template, values);
+    const oneRules = activeOneRules(template);
+    // Red marks only appear after a failed submit, then clear as they're fixed.
+    const [showMissing, setShowMissing] = useState(false);
+    const rootRef = useRef(null);
+    const missingText = () => {
+        const named = missing.rules.map(r => (isEs ? r.title?.es : r.title?.en)).filter(Boolean);
+        return tx(
+            `${missing.count} required item${missing.count === 1 ? ' is' : 's are'} still missing — marked in red.`,
+            missing.count === 1
+                ? 'Falta 1 respuesta obligatoria — marcada en rojo.'
+                : `Faltan ${missing.count} respuestas obligatorias — marcadas en rojo.`,
+        ) + (named.length ? ` ${tx('Including', 'Incluye')}: ${named.join('; ')}.` : '');
     };
 
     const submit = async () => {
         if (!template || !pdfBytes) return;
-        const missing = validate();
-        if (missing.length > 0) {
-            setErr(tx(
-                `Please fill in ${missing.length} more field(s) before submitting.`,
-                `Por favor llena ${missing.length} campo(s) más antes de enviar.`,
-            ));
+        if (missing.count > 0) {
+            setErr('');
+            setShowMissing(true);
+            // Jump to the first thing that's missing.
+            setTimeout(() => {
+                try { rootRef.current?.querySelector('[data-missing="1"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* ignore */ }
+            }, 50);
             return;
         }
+        setShowMissing(false);
         setSubmitting(true);
         setErr('');
         setProgressMsg(tx('Generating PDF…', 'Generando PDF…'));
@@ -602,7 +614,8 @@ export default function OnboardingFillablePdf({
             } catch (logErr) {
                 console.warn('signature event log skipped:', logErr?.message || logErr);
             }
-            onSubmitted?.();
+            // templateId — the manager's part must draw on the same form.
+            onSubmitted?.({ templateId: template.id });
             // Swap to the "✓ Complete" view so the hire sees a clear
             // success state + an Edit button, instead of the same Submit
             // button which makes it look like nothing happened.
@@ -687,7 +700,7 @@ export default function OnboardingFillablePdf({
     }
 
     return (
-        <div className="space-y-2">
+        <div className="space-y-2" ref={rootRef}>
             {/* Returning-hire banner — values reset to autofill defaults on
                 hard reload, and signature canvases come back blank. Without
                 this hint hires saw the form, hit Submit, got "fill N more
@@ -734,6 +747,7 @@ export default function OnboardingFillablePdf({
                                 <FieldInput key={f.id}
                                     field={f}
                                     value={values[f.id]}
+                                    missing={showMissing && missing.fieldIds.has(f.id)}
                                     onChange={(v) => setValue(f.id, v)}
                                     onOpenSig={() => setSigField(f)}
                                     signerName={hire?.personal?.legalName || hire?.name || ''}
@@ -745,6 +759,18 @@ export default function OnboardingFillablePdf({
                 ))}
             </div>
 
+            {/* Big tap targets for the required check-one boxes. On a phone the
+                printed boxes are ~4px wide; these set the same answer. */}
+            {oneRules.map(r => (
+                <RequiredChoice key={r.id} rule={r} values={values} isEs={isEs}
+                    missing={showMissing && missing.rules.includes(r)}
+                    skipped={oneRuleSkipped(r, values)}
+                    onPick={(id, v) => setValue(id, v)} />
+            ))}
+
+            {showMissing && missing.count > 0 && (
+                <p role="alert" className="text-xs font-bold text-red-700 bg-red-50 border border-red-300 rounded-lg p-2">{missingText()}</p>
+            )}
             {err && <p className="text-xs text-red-600">{err}</p>}
             {progressMsg && <p className="text-xs text-gray-500 italic">{progressMsg}</p>}
             <button onClick={submit} disabled={submitting}
@@ -824,7 +850,40 @@ function isSensitiveField(field) {
     return /\bssn\b|social\s*security|\btin\b/.test(label);
 }
 
-export function FieldInput({ field, value, onChange, onOpenSig, signerName, signedAtMs, isEs }) {
+export function RequiredChoice({ rule, values, isEs, missing, skipped, onPick }) {
+    const tx = (en, es) => (isEs ? es : en);
+    const single = rule.options.length === 1;
+    return (
+        <div data-missing={missing ? '1' : undefined}
+            className={`rounded-xl border-2 p-3 bg-white ${missing ? 'border-red-500' : 'border-gray-200'}`}>
+            <p className={`text-sm font-bold ${missing ? 'text-red-700' : 'text-gray-800'}`}>
+                {isEs ? rule.title?.es : rule.title?.en}
+                <span className="ml-1 font-normal text-[11px] text-gray-500">
+                    {skipped ? tx('(not needed — you checked Exempt)', '(no es necesario — marcaste Exento)')
+                        : single ? tx('(required)', '(obligatorio)')
+                        : tx('(required — pick one)', '(obligatorio — elige uno)')}
+                </span>
+            </p>
+            <div className="mt-2 space-y-1.5">
+                {rule.options.map(o => {
+                    const on = !!values[o.id];
+                    return (
+                        <button key={o.id} type="button" role={single ? 'checkbox' : 'radio'} aria-checked={on}
+                            onClick={() => onPick(o.id, !on)}
+                            className={`w-full min-h-[44px] flex items-center gap-2 text-left rounded-lg border-2 px-3 py-2 text-sm ${
+                                on ? 'border-mint-700 bg-mint-50 font-bold' : 'border-gray-300 bg-white'}`}>
+                            <span aria-hidden="true" className={`flex-shrink-0 w-5 h-5 border-2 flex items-center justify-center text-xs ${
+                                single ? 'rounded' : 'rounded-full'} ${on ? 'border-mint-700 bg-mint-700 text-white' : 'border-gray-400'}`}>{on ? '✓' : ''}</span>
+                            <span>{isEs ? o.es : o.en}</span>
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+export function FieldInput({ field, value, onChange, onOpenSig, signerName, signedAtMs, isEs, missing = false }) {
     const tx = (en, es) => (isEs ? es : en);
     const style = {
         left: `${field.x * 100}%`,
@@ -862,6 +921,7 @@ export function FieldInput({ field, value, onChange, onOpenSig, signerName, sign
                 </div>
             )}
             <button onClick={onOpenSig}
+                data-missing={missing ? '1' : undefined}
                 // 2026-06-01 — Same readability fix as the text input
                 // below. /60 was opaque enough to hide a printed
                 // "Employee Signature" line on the PDF; dropped to /30
@@ -869,7 +929,7 @@ export function FieldInput({ field, value, onChange, onOpenSig, signerName, sign
                 // signature image already fills the field so /50 is
                 // fine — the image dominates anyway.
                 className={`absolute border rounded text-[10px] font-bold flex items-center justify-center transition ${
-                    signed ? 'border-green-500 bg-green-100/50' : 'border-amber-500 bg-amber-100/30 animate-pulse'
+                    signed ? 'border-green-500 bg-green-100/50' : missing ? 'border-2 border-red-600 bg-red-100/40' : 'border-amber-500 bg-amber-100/30 animate-pulse'
                 }`}
                 // Same UA-min-height defeat as the text input below — without
                 // it, mobile browsers grow the signature button past the
@@ -886,7 +946,7 @@ export function FieldInput({ field, value, onChange, onOpenSig, signerName, sign
     }
     if (field.type === 'checkbox') {
         return (
-            <label className="absolute flex items-center justify-center cursor-pointer"
+            <label className={`absolute flex items-center justify-center cursor-pointer ${missing ? 'ring-2 ring-red-600' : ''}`}
                 style={{ ...style, minHeight: 0, minWidth: 0 }}>
                 <input type="checkbox" checked={!!value} onChange={e => onChange(e.target.checked)}
                     className="w-full h-full accent-mint-700"
@@ -943,8 +1003,11 @@ export function FieldInput({ field, value, onChange, onOpenSig, signerName, sign
             // to type) plus a small blue ✎ bubble at the right end (sibling
             // below). Tapping it tints the field light blue while typing.
             // Filled fields keep the green border so done ones stand out.
+            data-missing={missing ? '1' : undefined}
+            aria-invalid={missing || undefined}
             className={`peer absolute rounded px-1 text-[11px] outline-none ${
-                value
+                missing ? 'border-2 border-red-600 bg-red-100/30'
+                : value
                     ? 'border border-green-500 bg-white/75'
                     : 'border-0 border-b-2 border-blue-500/70 rounded-none bg-transparent focus:bg-blue-50/40 focus:ring-2 focus:ring-blue-400/60 focus:rounded'
             }`}
