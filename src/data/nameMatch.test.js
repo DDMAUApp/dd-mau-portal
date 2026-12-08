@@ -12,12 +12,17 @@ for (const [label, lib] of [['client', client], ['server', server]]) {
         it('Rodrigo Pineros = Rodrigo Howard Quiroga Piñeros (accents + middle names)', () => {
             expect(m(['Rodrigo Pineros']).get('Rodrigo Pineros')).toBe('Rodrigo Howard Quiroga Piñeros');
         });
-        it('first + last word, ending typos, one-word app names', () => {
+        it('first + last name must both match; only middle names may differ', () => {
             const r = m(['Queinfanly Adenawer', 'Paige Irvine', 'Hunter Pilkinton', 'laura  HURTADO']);
             expect(r.get('Queinfanly Adenawer')).toBe('Queinfanly lattus adenawer');
-            expect(r.get('Paige Irvine')).toBe('Paige Irvin');
-            expect(r.get('Hunter Pilkinton')).toBe('Hunter');
+            expect(r.has('Paige Irvine')).toBe(false);      // last name spelled differently
+            expect(r.has('Hunter Pilkinton')).toBe(false);  // app has first name only
             expect(r.get('laura  HURTADO')).toBe('Laura Hurtado');
+        });
+        it('same last name, different first name = different people (Kenya ≠ Eduvijen)', () => {
+            expect(m(['Kenya Gomez'], ['Eduvijen Gomez']).has('Kenya Gomez')).toBe(false);
+            expect(m(['Eduvijen Gomez'], ['Kenya Gomez']).has('Eduvijen Gomez')).toBe(false);
+            expect(m(['Kenya Maria Gomez'], ['Kenya Gomez']).get('Kenya Maria Gomez')).toBe('Kenya Gomez');
         });
         it('never guesses: different first names, or two Toast people for one app name', () => {
             const r = m(['Kenya Gomez', 'Gerardo Monroy', 'Daniel Diaz', 'Piper Piper', 'Piper Caesar']);

@@ -6,17 +6,14 @@ export function foldName(s) {
         .trim().replace(/\s+/g, ' ');
 }
 
+// Andrew 2026-12-08: a loose match needs the SAME first name AND the SAME
+// last name — only middle names may differ. No last-name-only, no
+// first-name-only, no spelling-variant guesses.
 function looseRule(toastWords, appWords) {
+    if (toastWords.length < 2 || appWords.length < 2) return 0;
     const tf = toastWords[0], tl = toastWords[toastWords.length - 1];
     const af = appWords[0], al = appWords[appWords.length - 1];
-    if (!tf || !af || tf !== af) return 0;
-    if (appWords.length === 1) return toastWords.length > 1 ? 4 : 0;
-    if (toastWords.length < 2) return 0;
-    if (tl === al) return 2;
-    const short = tl.length <= al.length ? tl : al;
-    const long = short === tl ? al : tl;
-    if (short.length >= 4 && long.startsWith(short) && long.length - short.length <= 2) return 3;
-    return 0;
+    return tf === af && tl === al ? 2 : 0;
 }
 
 // Returns Map(toastName → appName) for every Toast name that pairs up.

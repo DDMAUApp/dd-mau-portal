@@ -12,7 +12,7 @@
 //   onboarding/{hireId}/{docId}/...
 // and are fetched via short-lived getDownloadURL() calls just-in-time.
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { Fragment, useState, useEffect, useMemo, useRef } from 'react';
 import { db, storage } from '../firebase';
 import { syncHepAFromOnboarding } from '../data/hepAHealthSync';
 import {
@@ -133,6 +133,7 @@ export default function Onboarding({ language, staffName, staffList, storeLocati
     const [templates, setTemplates] = useState([]);
     const [editingTemplate, setEditingTemplate] = useState(null); // null | 'new' | template object
     const [selectedId, setSelectedId] = useState(null);
+    const isWide = useIsWide();
     const [addOpen, setAddOpen] = useState(false);
     const [inviteSheet, setInviteSheet] = useState(null); // { hire, token, url }
     const [loading, setLoading] = useState(true);
@@ -327,138 +328,9 @@ export default function Onboarding({ language, staffName, staffList, storeLocati
         setAddOpen(true);
     };
 
-    return (
-        <div className="space-y-3 p-3 sm:p-4">
-            <header className="flex items-start justify-between gap-3 flex-wrap">
-                <div className="min-w-0">
-                    {onBack && (
-                        <button onClick={onBack}
-                            className="text-[11px] font-bold text-dd-text-2 hover:text-dd-text mb-1 inline-flex items-center gap-1 active:scale-95 transition">
-                            ← {tx('Back to Admin', 'Volver a Admin')}
-                        </button>
-                    )}
-                    <h2 className="text-xl sm:text-2xl font-black text-dd-text tracking-tight">
-                        🪪 {tx('Onboarding', 'Onboarding')}
-                    </h2>
-                    <p className="text-xs text-dd-text-2 mt-0.5">
-                        {tx('New-hire paperwork — admin only. PII handled server-side.',
-                            'Documentos de nueva contratación — solo administradores.')}
-                    </p>
-                </div>
-                <div className="flex items-center gap-2">
-                    {applications.length > 0 && (
-                        <span className="text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-full">
-                            {applications.length} {tx('new application', 'aplicación nueva')}{applications.length !== 1 ? 's' : ''}
-                        </span>
-                    )}
-                    <button
-                        onClick={() => { setConvertPrefill(null); setAddOpen(true); }}
-                        className="px-3 py-2 rounded-lg bg-dd-green text-white text-sm font-bold hover:bg-dd-green/90 active:scale-95">
-                        + {tx('New hire', 'Nueva contratación')}
-                    </button>
-                </div>
-            </header>
-
-            {updatedByStaff.length > 0 && (
-                <div className="p-3 rounded-xl bg-purple-50 border border-purple-200">
-                    <p className="text-sm font-bold text-purple-900 mb-1">{tx('Documents updated by staff, waiting for review', 'Documentos actualizados por el personal, en espera de revisión')}</p>
-                    <div className="flex flex-wrap gap-2">
-                        {updatedByStaff.map(h => (
-                            <button key={h.id}
-                                onClick={() => { setView(h.status === HIRE_STATUS.ARCHIVED ? 'archive' : 'complete'); setSelectedId(h.id); }}
-                                className="px-3 py-2 rounded-lg bg-white border border-purple-300 text-xs font-bold text-purple-900">
-                                {h.personal?.legalName || h.name} ({docsWaitingReview(h).length})
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            )}
-
-            <div className="flex gap-1 bg-dd-bg p-1 rounded-xl w-fit flex-wrap">
-                {[
-                    { id: 'hires', en: `Active (${activeHires.length})`, es: `Activos (${activeHires.length})` },
-                    { id: 'complete', en: `Complete (${completeHires.length})`, es: `Completos (${completeHires.length})` },
-                    { id: 'applications', en: `Applications (${applications.length})`, es: `Aplicaciones (${applications.length})` },
-                    { id: 'templates', en: `Templates (${templates.length})`, es: `Plantillas (${templates.length})` },
-                    { id: 'policies', en: 'Policies', es: 'Políticas' },
-                    { id: 'doctext', en: 'Doc text', es: 'Texto de docs' },
-                    { id: 'archive', en: `Archive (${archivedHires.length})`, es: `Archivo (${archivedHires.length})` },
-                ].map(t => (
-                    <button key={t.id}
-                        onClick={() => { setView(t.id); setSelectedId(null); }}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                            view === t.id
-                                ? 'bg-white text-dd-text shadow-sm'
-                                : 'text-dd-text-2 hover:text-dd-text'
-                        }`}>
-                        {isEs ? t.es : t.en}
-                    </button>
-                ))}
-            </div>
-
-            {view === 'applications' ? (
-                <ApplicationsList
-                    applications={applications}
-                    isEs={isEs}
-                    staffName={staffName}
-                    onConvert={convertApplication}
-                    onStatusChange={async (appId, nextStatus) => {
-                        await updateDoc(doc(db, 'onboarding_applications', appId), {
-                            status: nextStatus,
-                            statusUpdatedAt: new Date().toISOString(),
-                            statusUpdatedBy: staffName || 'admin',
-                        });
-                        writeAudit('application_status_changed', { appId, to: nextStatus });
-                    }}
-                    onToggleStar={async (appId, currentStars) => {
-                        const has = (currentStars || []).includes(staffName);
-                        const next = has
-                            ? (currentStars || []).filter(s => s !== staffName)
-                            : [...(currentStars || []), staffName];
-                        await updateDoc(doc(db, 'onboarding_applications', appId), { starredBy: next });
-                    }}
-                    onDismiss={async (appId) => {
-                        if (!confirm(tx('Delete this application?', '¿Eliminar esta aplicación?'))) return;
-                        await deleteDoc(doc(db, 'onboarding_applications', appId));
-                        writeAudit('application_dismissed', { appId });
-                    }}
-                />
-            ) : view === 'templates' ? (
-                <TemplatesList
-                    templates={templates}
-                    isEs={isEs}
-                    onNew={() => setEditingTemplate('new')}
-                    onEdit={(t) => setEditingTemplate(t)} />
-            ) : view === 'policies' ? (
-                <PoliciesEditor isEs={isEs} staffName={staffName} onWriteAudit={writeAudit} />
-            ) : view === 'doctext' ? (
-                <DocTextEditor isEs={isEs} staffName={staffName} overrides={docOverrides} onWriteAudit={writeAudit} />
-            ) : loading ? (
-                <p className="text-center text-dd-text-2 py-8 text-sm">
-                    {tx('Loading…', 'Cargando…')}
-                </p>
-            ) : visibleList.length === 0 ? (
-                <div className="bg-white border border-dd-line rounded-xl p-8 text-center">
-                    <p className="text-4xl mb-2">📭</p>
-                    <p className="text-sm font-semibold text-dd-text-2">
-                        {view === 'archive'
-                            ? tx('No archived hires yet.', 'Sin contrataciones archivadas todavía.')
-                            : view === 'complete'
-                                ? tx('Nobody is in the Complete folder yet. Approve all of a hire\'s docs, then tap "Move to Complete" on their detail page.',
-                                    'Nadie está en la carpeta Completos aún. Aprueba todos los documentos de un contratado y toca "Mover a Completos".')
-                                : tx('No active onboarding. Tap "New hire" to invite one.',
-                                    'Sin onboardings activos. Toca "Nueva contratación".')}
-                    </p>
-                </div>
-            ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,1fr)_2fr] gap-3">
-                    <HireList
-                        hires={visibleList}
-                        selectedId={selectedId}
-                        onSelect={setSelectedId}
-                        isEs={isEs}
-                    />
-                    {selected ? (
+    // Profile panel — beside the list on a computer, under the tapped name
+    // on narrower screens (Andrew 2026-12-08).
+    const detailPane = selected ? (
                         <HireDetail
                             // 2026-08-11 (Andrew): PII LEAK — switching from
                             // Keaton to Desiree kept showing KEATON'S direct
@@ -600,7 +472,143 @@ export default function Onboarding({ language, staffName, staffList, storeLocati
                                 {tx('Select a hire to view their progress.', 'Selecciona a alguien para ver su progreso.')}
                             </p>
                         </div>
+                    );
+
+    return (
+        <div className="space-y-3 p-3 sm:p-4">
+            <header className="flex items-start justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                    {onBack && (
+                        <button onClick={onBack}
+                            className="text-[11px] font-bold text-dd-text-2 hover:text-dd-text mb-1 inline-flex items-center gap-1 active:scale-95 transition">
+                            ← {tx('Back to Admin', 'Volver a Admin')}
+                        </button>
                     )}
+                    <h2 className="text-xl sm:text-2xl font-black text-dd-text tracking-tight">
+                        🪪 {tx('Onboarding', 'Onboarding')}
+                    </h2>
+                    <p className="text-xs text-dd-text-2 mt-0.5">
+                        {tx('New-hire paperwork — admin only. PII handled server-side.',
+                            'Documentos de nueva contratación — solo administradores.')}
+                    </p>
+                </div>
+                <div className="flex items-center gap-2">
+                    {applications.length > 0 && (
+                        <span className="text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-full">
+                            {applications.length} {tx('new application', 'aplicación nueva')}{applications.length !== 1 ? 's' : ''}
+                        </span>
+                    )}
+                    <button
+                        onClick={() => { setConvertPrefill(null); setAddOpen(true); }}
+                        className="px-3 py-2 rounded-lg bg-dd-green text-white text-sm font-bold hover:bg-dd-green/90 active:scale-95">
+                        + {tx('New hire', 'Nueva contratación')}
+                    </button>
+                </div>
+            </header>
+
+            {updatedByStaff.length > 0 && (
+                <div className="p-3 rounded-xl bg-purple-50 border border-purple-200">
+                    <p className="text-sm font-bold text-purple-900 mb-1">{tx('Documents updated by staff, waiting for review', 'Documentos actualizados por el personal, en espera de revisión')}</p>
+                    <div className="flex flex-wrap gap-2">
+                        {updatedByStaff.map(h => (
+                            <button key={h.id}
+                                onClick={() => { setView(h.status === HIRE_STATUS.ARCHIVED ? 'archive' : 'complete'); setSelectedId(h.id); }}
+                                className="px-3 py-2 rounded-lg bg-white border border-purple-300 text-xs font-bold text-purple-900">
+                                {h.personal?.legalName || h.name} ({docsWaitingReview(h).length})
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            <div className="flex gap-1 bg-dd-bg p-1 rounded-xl w-fit flex-wrap">
+                {[
+                    { id: 'hires', en: `Active (${activeHires.length})`, es: `Activos (${activeHires.length})` },
+                    { id: 'complete', en: `Complete (${completeHires.length})`, es: `Completos (${completeHires.length})` },
+                    { id: 'applications', en: `Applications (${applications.length})`, es: `Aplicaciones (${applications.length})` },
+                    { id: 'templates', en: `Templates (${templates.length})`, es: `Plantillas (${templates.length})` },
+                    { id: 'policies', en: 'Policies', es: 'Políticas' },
+                    { id: 'doctext', en: 'Doc text', es: 'Texto de docs' },
+                    { id: 'archive', en: `Archive (${archivedHires.length})`, es: `Archivo (${archivedHires.length})` },
+                ].map(t => (
+                    <button key={t.id}
+                        onClick={() => { setView(t.id); setSelectedId(null); }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                            view === t.id
+                                ? 'bg-white text-dd-text shadow-sm'
+                                : 'text-dd-text-2 hover:text-dd-text'
+                        }`}>
+                        {isEs ? t.es : t.en}
+                    </button>
+                ))}
+            </div>
+
+            {view === 'applications' ? (
+                <ApplicationsList
+                    applications={applications}
+                    isEs={isEs}
+                    staffName={staffName}
+                    onConvert={convertApplication}
+                    onStatusChange={async (appId, nextStatus) => {
+                        await updateDoc(doc(db, 'onboarding_applications', appId), {
+                            status: nextStatus,
+                            statusUpdatedAt: new Date().toISOString(),
+                            statusUpdatedBy: staffName || 'admin',
+                        });
+                        writeAudit('application_status_changed', { appId, to: nextStatus });
+                    }}
+                    onToggleStar={async (appId, currentStars) => {
+                        const has = (currentStars || []).includes(staffName);
+                        const next = has
+                            ? (currentStars || []).filter(s => s !== staffName)
+                            : [...(currentStars || []), staffName];
+                        await updateDoc(doc(db, 'onboarding_applications', appId), { starredBy: next });
+                    }}
+                    onDismiss={async (appId) => {
+                        if (!confirm(tx('Delete this application?', '¿Eliminar esta aplicación?'))) return;
+                        await deleteDoc(doc(db, 'onboarding_applications', appId));
+                        writeAudit('application_dismissed', { appId });
+                    }}
+                />
+            ) : view === 'templates' ? (
+                <TemplatesList
+                    templates={templates}
+                    isEs={isEs}
+                    onNew={() => setEditingTemplate('new')}
+                    onEdit={(t) => setEditingTemplate(t)} />
+            ) : view === 'policies' ? (
+                <PoliciesEditor isEs={isEs} staffName={staffName} onWriteAudit={writeAudit} />
+            ) : view === 'doctext' ? (
+                <DocTextEditor isEs={isEs} staffName={staffName} overrides={docOverrides} onWriteAudit={writeAudit} />
+            ) : loading ? (
+                <p className="text-center text-dd-text-2 py-8 text-sm">
+                    {tx('Loading…', 'Cargando…')}
+                </p>
+            ) : visibleList.length === 0 ? (
+                <div className="bg-white border border-dd-line rounded-xl p-8 text-center">
+                    <p className="text-4xl mb-2">📭</p>
+                    <p className="text-sm font-semibold text-dd-text-2">
+                        {view === 'archive'
+                            ? tx('No archived hires yet.', 'Sin contrataciones archivadas todavía.')
+                            : view === 'complete'
+                                ? tx('Nobody is in the Complete folder yet. Approve all of a hire\'s docs, then tap "Move to Complete" on their detail page.',
+                                    'Nadie está en la carpeta Completos aún. Aprueba todos los documentos de un contratado y toca "Mover a Completos".')
+                                : tx('No active onboarding. Tap "New hire" to invite one.',
+                                    'Sin onboardings activos. Toca "Nueva contratación".')}
+                    </p>
+                </div>
+            ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,1fr)_2fr] gap-3">
+                    <HireList
+                        hires={visibleList}
+                        selectedId={selectedId}
+                        onSelect={setSelectedId}
+                        isEs={isEs}
+                        // Phone / iPad (one column): the profile opens right
+                        // under the tapped name instead of below the whole list.
+                        detailBelow={isWide ? null : (selected ? detailPane : null)}
+                    />
+                    {isWide && detailPane}
                 </div>
             )}
 
@@ -712,8 +720,33 @@ function TemplatesList({ templates, isEs, onNew, onEdit }) {
     );
 }
 
+// Matches Tailwind's lg breakpoint, where the list and profile sit side by side.
+const WIDE_QUERY = '(min-width: 1024px)';
+function useIsWide() {
+    const [wide, setWide] = useState(() => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(WIDE_QUERY).matches : true));
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+        const mq = window.matchMedia(WIDE_QUERY);
+        const on = () => setWide(mq.matches);
+        on();
+        mq.addEventListener?.('change', on);
+        return () => mq.removeEventListener?.('change', on);
+    }, []);
+    return wide;
+}
+
 // ── HireList ──────────────────────────────────────────────────────────────
-function HireList({ hires, selectedId, onSelect, isEs }) {
+export function HireList({ hires, selectedId, onSelect, isEs, detailBelow = null }) {
+    // When a profile opens under a name, keep that name at the top of the
+    // screen (closing the one above would otherwise shift it out of view).
+    const rowRefs = useRef({});
+    useEffect(() => {
+        if (!detailBelow || !selectedId) return;
+        const el = rowRefs.current[selectedId];
+        if (el && typeof el.scrollIntoView === 'function') {
+            requestAnimationFrame(() => { try { el.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch { /* ignore */ } });
+        }
+    }, [selectedId, !!detailBelow]);
     return (
         <div className="space-y-1.5">
             {hires.map(h => {
@@ -724,8 +757,11 @@ function HireList({ hires, selectedId, onSelect, isEs }) {
                 const isSel = selectedId === h.id;
                 const opened = fmtOpenedAgo(h, isEs);
                 return (
-                    <button key={h.id}
-                        onClick={() => onSelect(h.id)}
+                    <Fragment key={h.id}>
+                    <button ref={(el) => { rowRefs.current[h.id] = el; }}
+                        aria-expanded={detailBelow ? isSel : undefined}
+                        // Tap the open name again to close its profile.
+                        onClick={() => onSelect(isSel && detailBelow ? null : h.id)}
                         className={`w-full text-left bg-white border-2 rounded-xl p-3 transition active:scale-[0.99] ${
                             isSel ? 'border-dd-green shadow-sm'
                                 : 'border-dd-line hover:border-dd-line/80'
@@ -751,6 +787,8 @@ function HireList({ hires, selectedId, onSelect, isEs }) {
                             </div>
                         </div>
                     </button>
+                    {isSel && detailBelow && <div className="pb-2">{detailBelow}</div>}
+                    </Fragment>
                 );
             })}
         </div>
