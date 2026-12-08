@@ -45,6 +45,7 @@ import {
 } from '../data/clockedIn';
 import { toast } from '../toast';
 import ModalPortal from './ModalPortal';
+import { buildNameMatcher } from '../data/nameMatch';
 
 // Lazy — the attendance/clock-in history (the same one in Admin) only loads
 // when an admin/manager taps the "History" button in this panel.
@@ -757,12 +758,20 @@ export default function ClockedInPanel({
     // Combined feed: clocked-in employees first (annotated with their
     // scheduled shift), then any scheduled-but-not-clocked-in entries
     // whose start time was 20+ minutes ago.
+    // Toast name → schedule name. Toast often has a shorter name than the
+    // app ("Rodrigo Pineros" vs "Rodrigo Howard Quiroga Piñeros") — see
+    // data/nameMatch.js. Unmatched names fall back to the plain compare.
+    const toastToSchedule = useMemo(() => buildNameMatcher(
+        combined.entries.map(e => e.employeeName),
+        [...todaysShiftsByName.values()].map(list => list[0].staffName),
+    ), [combined.entries, todaysShiftsByName]);
+
     const fedEntries = useMemo(() => {
         const out = [];
         const seenNames = new Set();
         // Step 1 — annotate clocked-in entries with their scheduled shift.
         for (const e of combined.entries) {
-            const key = normName(e.employeeName);
+            const key = normName(toastToSchedule.get(e.employeeName) || e.employeeName);
             seenNames.add(key);
             const candidates = todaysShiftsByName.get(key) || [];
             // Anchor punctuality + shift matching to the FIRST clock-in
@@ -825,7 +834,7 @@ export default function ClockedInPanel({
             }
         }
         return out;
-    }, [combined.entries, todaysShiftsByName]);
+    }, [combined.entries, todaysShiftsByName, toastToSchedule]);
 
     // For mobile (strip variant modal), sort no-shows first (urgency)
     // then by weekly-hours desc so OT-risk staff bubble up.

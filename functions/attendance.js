@@ -20,6 +20,7 @@
 // no-op. Best-effort throughout — a failure here NEVER touches the live feed.
 
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { buildNameMatcher } = require("./nameMatch");
 
 // Same normalizer the client uses to join Toast employeeName ↔ schedule
 // staffName (ClockedInPanel.normName). MUST stay in sync.
@@ -242,6 +243,12 @@ async function recordClockedInAttendance(location, before, after) {
     // break carries the RETURN time as clockedInAt, and the hourly reconcile
     // reprocesses everyone — either used to overwrite an on_time arrival with
     // a "late" one. Never move a stored arrival later.
+    // Toast name → schedule name (Toast "Rodrigo Pineros" = schedule
+    // "Rodrigo Howard Quiroga Piñeros"; see nameMatch.js).
+    const toSchedule = buildNameMatcher(
+        toProcess.map(e => e && e.employeeName).filter(Boolean),
+        [...byName.values()].map(list => list[0].staffName),
+    );
     const candidates = [];
     for (const e of toProcess) {
         if (!e || !e.employeeName || !e.clockedInAt) continue;
@@ -266,7 +273,7 @@ async function recordClockedInAttendance(location, before, after) {
         // punch (return from a break) is ignored.
         if (stored && stored.clockedInAt && isoMs(stored.clockedInAt) < clockInMs) continue;
         const k = normName(e.employeeName);
-        const sh = pickBestShift(byName.get(k) || [], clockInMs);
+        const sh = pickBestShift(byName.get(normName(toSchedule.get(e.employeeName) || e.employeeName)) || [], clockInMs);
         if (!sh) continue; // worked without a scheduled shift — not part of the punctuality log
         const startMs = shiftStartMs(sh.date, sh.startTime);
         if (startMs == null) continue;
@@ -296,9 +303,13 @@ async function markNoShows(dateKey) {
     ]);
     // Names that already clocked in somewhere today (skip them).
     const clockedKeys = new Set();
+    const workedNames = new Set(); // raw Toast names seen working today
     attSnap.forEach(doc => {
         const a = doc.data();
-        if (a && a.clockedInAt) clockedKeys.add(a.staffKey);
+        if (a && a.clockedInAt) {
+            clockedKeys.add(a.staffKey);
+            if (a.staffName) clockedKeys.add(normName(a.staffName)); // the shift name it matched
+        }
     });
     // Second evidence source: a clock-in >4h from the scheduled start is
     // outside pickBestShift's window, so it never writes an attendance row —
@@ -317,18 +328,28 @@ async function markNoShows(dateKey) {
             if (!t || !t.staffKey) return;
             if ((Array.isArray(t.sessions) && t.sessions.length) || t.openClockIn) {
                 clockedKeys.add(t.staffKey);
+                if (t.employeeName) workedNames.add(t.employeeName);
             }
         });
         for (const snap of [liveW, liveM]) {
             const entries = snap.exists ? snap.data()?.entries : null;
             if (!Array.isArray(entries)) continue;
             for (const e of entries) {
-                if (e && e.employeeName && e.clockedInAt) clockedKeys.add(normName(e.employeeName));
+                if (e && e.employeeName && e.clockedInAt) {
+                    clockedKeys.add(normName(e.employeeName));
+                    workedNames.add(e.employeeName);
+                }
             }
         }
     } catch (e) {
         console.warn("markNoShows: worked-today evidence read failed:", e?.message || e);
     }
+    // Toast names that are a shorter form of a scheduled name count too.
+    try {
+        const shiftNames = [];
+        shiftsSnap.forEach(doc => { const n = doc.data() && doc.data().staffName; if (n) shiftNames.push(n); });
+        for (const sched of buildNameMatcher([...workedNames], shiftNames).values()) clockedKeys.add(normName(sched));
+    } catch (e) { console.warn("markNoShows: name matching skipped:", e?.message || e); }
     let wrote = 0;
     const batch = db.batch();
     const noShowSeen = new Set();
