@@ -80,7 +80,7 @@ import { ref as sref, uploadBytesResumable, getDownloadURL, deleteObject } from 
 import { ChatAvatar, chatDisplayName } from './ChatShared';
 // Pure formatters lifted out 2026-05-23 — see chatThreadHelpers.js
 // for the rationale on the incremental ChatThread split.
-import { previewScheduledList, relativeTime, groupByDate, sortPinsForBanner, planNotifSweepDelay, nextNotifSweepStep, LATE_NOTIF_SWEEP_MS, isSameSenderRun, markReadNeeded, planScrollRestore, isNearBottom } from './chatThreadHelpers';
+import { previewScheduledList, relativeTime, groupByDate, sortPinsForBanner, planNotifSweepDelay, nextNotifSweepStep, LATE_NOTIF_SWEEP_MS, isSameSenderRun, markReadNeeded, planScrollRestore, isNearBottom, mergeServerMessages } from './chatThreadHelpers';
 import { parseMentions, QUICK_REACTIONS, canEditChat, ISSUE_URGENCIES, ISSUE_CATEGORIES, formatChatName, canSeeReceiptsForMessage, getSeenByForMessage, pollTally, isPollOpen, canEditMessage, isMessageEditable, previewShowsMessage, lastMessagePatchFor } from '../data/chat';
 // 2026-05-24 — Andrew: "make all messages in the chat push regardless
 // if they are working or not." Removed the off-shift gate UI entirely.
@@ -452,22 +452,52 @@ function ChatThreadInner({
         // it paints the thread now; on a wedged one it HANGS → the read
         // watchdog revives the transport at 8s and both the read and the
         // listener come back. The live snapshot supersedes when it lands.
-        const rescueId = setTimeout(async () => {
-            if (!alive || gotSnapshot) return;
+        // 2026-12-09 — Myia: the thread showed only OLD messages until she
+        // closed and reopened the app. The phone's cache paints instantly
+        // (that counts as "got a snapshot"), so the rescue above never fired
+        // and the 15s timeout was cleared — a stale connection left the
+        // cached copy on screen forever with no error. The test is now "no
+        // SERVER-confirmed data yet", and the same server read runs again
+        // whenever the app comes back to the foreground.
+        let serverEmits = 0;   // live-listener server emits — a newer truth than any read in flight
+        let refreshBusy = false;
+        const serverRefresh = async (onlyIfUnconfirmed) => {
+            if (!alive || refreshBusy) return;
+            if (onlyIfUnconfirmed && serverConfirmedRef.current) return;
+            refreshBusy = true;
+            const emitsAtStart = serverEmits;
             try {
                 const snap = await getDocsFromServer(q);
-                if (!alive || gotSnapshot) return;
+                if (!alive) return;
+                // The listener delivered server data meanwhile — it's newer.
+                if (serverEmits !== emitsAtStart) return;
+                if (onlyIfUnconfirmed && serverConfirmedRef.current) return;
                 serverConfirmedRef.current = true;   // server truth
                 setServerConfirmed(true);
                 const list = [];
                 snap.forEach(d => list.push({ id: d.id, ...d.data() }));
                 list.reverse();
-                setMessages(list);
+                _cacheMessages(chat.id, list.slice(-50));
+                setMessages(prev => mergeServerMessages(list, prev));
                 setLoading(false);
                 setLoadError(null);
                 clearTimeout(timeoutId);
-            } catch { /* revive already kicked; the timeout + Retry still stand */ }
-        }, 6000);
+            } catch { /* the read watchdog revives a wedged link; the listener resumes */ }
+            finally { refreshBusy = false; }
+        };
+        const rescueId = setTimeout(() => { serverRefresh(true); }, 3000);
+        // A second try in case the first read hit the link mid-revive.
+        const rescueId2 = setTimeout(() => { serverRefresh(true); }, 12000);
+        let hiddenAt = 0;
+        let resumeId = null;
+        const onThreadVisibility = () => {
+            if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); return; }
+            if (!hiddenAt || Date.now() - hiddenAt < 5000) return;
+            hiddenAt = 0;
+            clearTimeout(resumeId);
+            resumeId = setTimeout(() => { serverRefresh(false); }, 1500);
+        };
+        document.addEventListener('visibilitychange', onThreadVisibility);
         // 2026-09-23 chat audit M1 — includeMetadataChanges. When this
         // thread's messages are already in the SDK cache, the first emit is
         // fromCache and the server's confirmation is METADATA-ONLY (no doc
@@ -483,6 +513,7 @@ function ChatThreadInner({
             if (!alive) return;
             const firstEmit = !gotSnapshot;
             gotSnapshot = true;
+            if (!snap.metadata.fromCache) serverEmits += 1;
             if (!snap.metadata.fromCache && !serverConfirmedRef.current) {
                 serverConfirmedRef.current = true;
                 setServerConfirmed(true);
@@ -568,6 +599,9 @@ function ChatThreadInner({
             alive = false;
             clearTimeout(timeoutId);
             clearTimeout(rescueId);
+            clearTimeout(rescueId2);
+            clearTimeout(resumeId);
+            document.removeEventListener('visibilitychange', onThreadVisibility);
             unsub();
         };
     }, [chat?.id, messageLimit, subscriptionGen]);

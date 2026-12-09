@@ -287,3 +287,18 @@ export function planScrollRestore(pending, { now, firstId, atBottom, scrollHeigh
 export function isNearBottom({ scrollHeight, scrollTop, clientHeight }, threshold = 100) {
     return ((Number(scrollHeight) || 0) - (Number(scrollTop) || 0) - (Number(clientHeight) || 0)) < threshold;
 }
+
+// 2026-12-09 — Myia: opened Webster FOH, saw only old messages until she
+// closed and reopened the app. The thread painted the phone's cached copy
+// and waited for the server; on a stale connection the server never
+// answered and nothing noticed. A direct server read now fills the gap. This
+// merges that read with what's on screen: the server list wins, but a
+// message this phone is still sending (not on the server yet) stays at the
+// bottom instead of vanishing.
+export function mergeServerMessages(serverList, current) {
+    const server = Array.isArray(serverList) ? serverList : [];
+    const ids = new Set(server.map((m) => m && m.id));
+    const pending = (Array.isArray(current) ? current : [])
+        .filter((m) => m && m._pending && !ids.has(m.id));
+    return pending.length ? [...server, ...pending] : server;
+}

@@ -146,3 +146,40 @@ describe('ChatThread mount (real component, Firebase mocked)', () => {
         expect(screen.getByText('Morning team')).toBeTruthy();
     });
 });
+
+// 2026-12-09 — Myia: opened Webster FOH, saw only old messages until she
+// closed and reopened the app (phone cache painted, server never answered).
+describe('stale cached thread (Myia 2026-12-09)', () => {
+    async function flush() { for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); }); }
+    function emitCached(list) {
+        const ls = listeners.filter(l => l.path === 'chats/c1/messages' && l.wheres.length === 0);
+        act(() => { ls.forEach(l => l.cb(snapOf(list, true))); });
+    }
+    it('cache painted but the server never answers → a server read fills in the new messages', async () => {
+        vi.useFakeTimers();
+        try {
+            const fs = await import('firebase/firestore');
+            const fresh = [...MSGS, base('n1', 8, { type: 'text', text: 'Brand new from Laura' })];
+            fs.getDocsFromServer.mockImplementation(async () => snapOf(fresh));
+            mount();
+            emitCached(MSGS);                                   // old copy from the phone
+            expect(screen.queryByText('Brand new from Laura')).toBeNull();
+            await act(async () => { vi.advanceTimersByTime(3100); });
+            await flush();
+            expect(screen.getByText('Brand new from Laura')).toBeTruthy();
+        } finally { vi.useRealTimers(); }
+    });
+    it('a healthy live listener is never second-guessed', async () => {
+        vi.useFakeTimers();
+        try {
+            const fs = await import('firebase/firestore');
+            fs.getDocsFromServer.mockClear();
+            mount();
+            emitMessages(MSGS);                                 // server-confirmed emit
+            await act(async () => { vi.advanceTimersByTime(13000); });
+            await flush();
+            const threadReads = fs.getDocsFromServer.mock.calls.filter(c => c[0] && c[0].path === 'chats/c1/messages');
+            expect(threadReads.length).toBe(0);
+        } finally { vi.useRealTimers(); }
+    });
+});
