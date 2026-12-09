@@ -80,6 +80,24 @@ const loadQRCode = () => import('qrcode').then(m => m.default || m);
 // string for the admin tab. Returns shape { label, tone } so the caller
 // can render with appropriate color (amber for never-opened, green for
 // recently opened, dd-text-2 for older).
+// 2026-12-09 — links expire after 1 week. "Needs new link" = the hire tapped
+// "Send me a new link" on the expired screen (cleared by Resend link).
+// "Link expired" = the link ran out while they still have forms to do.
+// Hires invited before this change have no inviteExpiresAt → no chip.
+function inviteLinkState(hire, status) {
+    if (hire?.linkRenewalRequestedAt) {
+        return { en: '🔁 Needs new link', es: '🔁 Necesita enlace nuevo',
+            tone: 'bg-red-50 text-red-700 border-red-200' };
+    }
+    if (status !== HIRE_STATUS.INVITED && status !== HIRE_STATUS.IN_PROGRESS) return null;
+    const exp = hire?.inviteExpiresAt ? new Date(hire.inviteExpiresAt).getTime() : 0;
+    if (exp && exp < Date.now()) {
+        return { en: '⏰ Link expired', es: '⏰ Enlace vencido',
+            tone: 'bg-amber-50 text-amber-800 border-amber-200' };
+    }
+    return null;
+}
+
 function fmtOpenedAgo(hire, isEs) {
     const last = hire?.lastOpenedAt;
     if (!last) {
@@ -430,6 +448,12 @@ export default function Onboarding({ language, staffName, staffList, storeLocati
                                         used: false,
                                     });
                                     writeAudit('invite_resent', { hireId: selected.id, token });
+                                    // New link → new expiry, and the hire's
+                                    // "needs new link" request is answered.
+                                    updateDoc(doc(db, 'onboarding_hires', selected.id), {
+                                        inviteExpiresAt: expiresAt,
+                                        linkRenewalRequestedAt: deleteField(),
+                                    }).catch((e) => console.warn('invite expiry stamp failed:', e));
                                     setInviteSheet({ hire: selected, token, url: buildInviteUrl(token) });
                                 } catch (e) {
                                     console.error('Resend invite failed:', e);
@@ -783,6 +807,15 @@ export function HireList({ hires, selectedId, onSelect, isEs, detailBelow = null
                                     <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${opened.tone}`}>
                                         {opened.label}
                                     </span>
+                                    {(() => {
+                                        const link = inviteLinkState(h, status);
+                                        if (!link) return null;
+                                        return (
+                                            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${link.tone}`}>
+                                                {isEs ? link.es : link.en}
+                                            </span>
+                                        );
+                                    })()}
                                 </div>
                             </div>
                         </div>
@@ -2216,9 +2249,12 @@ function AddHireModal({ isEs, prefill, storeLocation, staffName, onClose, onCrea
                 createdAt: new Date().toISOString(),
                 createdBy: staffName || 'admin',
             };
-            await setDoc(hireRef, hire);
             const token = makeInviteToken();
             const expiresAt = new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+            // Copy of the link's expiry on the hire so the list can show
+            // "Link expired" without reading the invites collection.
+            hire.inviteExpiresAt = expiresAt;
+            await setDoc(hireRef, hire);
             await setDoc(doc(db, 'onboarding_invites', token), {
                 hireId: hireRef.id,
                 createdAt: new Date().toISOString(),

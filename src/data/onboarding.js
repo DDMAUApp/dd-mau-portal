@@ -399,10 +399,12 @@ export const HIRE_STATUS_META = {
     archived:        { en: 'Archived',        es: 'Archivado',      tone: 'bg-gray-50 text-gray-500' },
 };
 
-// Invite token lifetime — links are single-use and time-boxed.
-// 30 days is enough for a slow hire to finish paperwork but not so long
-// that a leaked link sits exploitable forever.
-export const INVITE_TTL_DAYS = 30;
+// Invite token lifetime — links are time-boxed.
+// 2026-12-09 (Andrew): 7 days (was 30). An expired link shows the hire a
+// "Send me a new link" button that alerts the onboarding admins
+// (requestOnboardingLinkRenewal CF); a manager resends from the hire's row.
+// Links minted before this change keep their original 30-day date.
+export const INVITE_TTL_DAYS = 7;
 
 // URL-safe random token. Browser crypto.getRandomValues; falls back to
 // Math.random in environments that don't have it (shouldn't happen in

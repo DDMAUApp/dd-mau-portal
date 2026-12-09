@@ -3565,7 +3565,10 @@ exports.validateOnboardingInvite = onCall(
         }
         const inv = invSnap.data() || {};
         if (inv.expiresAt && new Date(inv.expiresAt).getTime() < Date.now()) {
-            throw new HttpsError("not-found", "This invite has expired. Ask your manager for a new link.");
+            // 2026-12-09: failed-precondition + {expired:true} so the portal
+            // can show the "Send me a new link" screen (→ requestOnboardingLinkRenewal).
+            // Same message text as before, so older builds still read fine.
+            throw new HttpsError("failed-precondition", "This invite has expired. Ask your manager for a new link.", { expired: true });
         }
 
         const hireId = inv.hireId;
@@ -3606,6 +3609,92 @@ exports.validateOnboardingInvite = onCall(
         }
 
         return { hireId, hire };
+    },
+);
+
+// ── requestOnboardingLinkRenewal ──────────────────────────────────
+// 2026-12-09 (Andrew): onboarding links expire after 1 week. A hire who
+// opens an EXPIRED link gets a "Send me a new link" button, which calls
+// this. It tells the owners + onboarding admins (push + bell) and stamps
+// the hire row "Needs new link" until someone resends it. It never sends
+// a link itself — a manager does that from the Onboarding tab.
+//
+// Same answer ({ ok: true }) for unknown, unexpired or already-asked
+// tokens, so it can't be used to probe which tokens exist.
+exports.requestOnboardingLinkRenewal = onCall(
+    { region: "us-central1", cors: true, maxInstances: 5 },
+    async (request) => {
+        const ip = request.rawRequest?.ip
+            || request.rawRequest?.headers?.["x-forwarded-for"]?.split(",")[0]
+            || null;
+        await enforceRateLimit({ ip, namespace: "onboard_renew", limit: 5, windowMs: 60 * 60_000 });
+
+        const token = String(request.data?.token || "").trim();
+        if (!token || token.length < 8 || token.length > 200 || token.includes("/")) {
+            throw new HttpsError("invalid-argument", "Token required.");
+        }
+        const invRef = db.doc(`onboarding_invites/${token}`);
+        const invSnap = await invRef.get();
+        if (!invSnap.exists) return { ok: true };
+        const inv = invSnap.data() || {};
+        const expired = inv.expiresAt && new Date(inv.expiresAt).getTime() < Date.now();
+        if (!expired || !inv.hireId) return { ok: true };
+        // One alert per link per 12 hours — a hire tapping again (or
+        // reopening the page) shouldn't re-buzz every admin.
+        const lastAsk = inv.renewalRequestedAt ? new Date(inv.renewalRequestedAt).getTime() : 0;
+        if (lastAsk && Date.now() - lastAsk < 12 * 60 * 60_000) return { ok: true };
+
+        const hireRef = db.doc(`onboarding_hires/${inv.hireId}`);
+        const hireSnap = await hireRef.get();
+        if (!hireSnap.exists) return { ok: true };
+        const hire = hireSnap.data() || {};
+        if (hire.status === "archived") return { ok: true };
+
+        const nowIso = new Date().toISOString();
+        const name = String(hire.name || "A new hire").slice(0, 80);
+        const staffDoc = await db.doc("config/staff").get();
+        const list = (staffDoc.data() || {}).list || [];
+        const seen = new Set();
+        const admins = list.filter((s) => {
+            if (!s || !s.name) return false;
+            if (!(s.canViewOnboarding === true || s.id === 40 || s.id === 41)) return false;
+            if (seen.has(s.name)) return false;
+            seen.add(s.name);
+            return true;
+        });
+        const titleEn = "🔁 Onboarding link expired";
+        const titleEs = "🔁 Enlace de onboarding vencido";
+        const bodyEn = `${name} opened an expired onboarding link and needs a new one. Onboarding → ${name} → Resend link.`;
+        const bodyEs = `${name} abrió un enlace de onboarding vencido y necesita uno nuevo. Onboarding → ${name} → Reenviar enlace.`;
+        const ops = [
+            invRef.update({ renewalRequestedAt: nowIso }),
+            hireRef.update({ linkRenewalRequestedAt: nowIso }),
+            db.collection("onboarding_audits").add({
+                action: "portal.renewal_requested",
+                hireId: inv.hireId,
+                token,
+                createdAt: FieldValue.serverTimestamp(),
+            }),
+        ];
+        for (const a of admins) {
+            const es = a.preferredLanguage === "es";
+            ops.push(db.collection("notifications").add({
+                forStaff: a.name,
+                type: "onboarding_link_renewal",
+                title: es ? titleEs : titleEn,
+                body: es ? bodyEs : bodyEn,
+                titleEn, titleEs, bodyEn, bodyEs,
+                link: "/onboarding",
+                deepLink: "onboarding",
+                tag: `onboarding_link_renewal:${inv.hireId}`,
+                createdAt: FieldValue.serverTimestamp(),
+                read: false,
+                createdBy: "requestOnboardingLinkRenewal",
+                hireId: inv.hireId,
+            }));
+        }
+        await Promise.all(ops);
+        return { ok: true };
     },
 );
 

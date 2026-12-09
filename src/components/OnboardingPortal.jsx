@@ -100,6 +100,9 @@ export default function OnboardingPortal({ token, language = 'en' }) {
 
     const [status, setStatus] = useState('loading');  // loading | ready | error | submitted
     const [errorMsg, setErrorMsg] = useState('');
+    // 2026-12-09: links expire after 1 week — an expired link gets its own
+    // screen with a "Send me a new link" button instead of a dead end.
+    const [linkExpired, setLinkExpired] = useState(false);
     const [hire, setHire] = useState(null);
     const [hireId, setHireId] = useState(null);
     // Password gate: portal stays locked until the hire creates (first visit)
@@ -182,7 +185,9 @@ export default function OnboardingPortal({ token, language = 'en' }) {
                     }
                     const inv = invSnap.data() || {};
                     if (inv.expiresAt && new Date(inv.expiresAt).getTime() < Date.now()) {
-                        throw new Error('This invite has expired. Ask your manager for a new link.');
+                        const err = new Error('This invite has expired. Ask your manager for a new link.');
+                        err.expired = true;
+                        throw err;
                     }
                     if (!inv.hireId) {
                         throw new Error('Invite is missing hire reference.');
@@ -288,6 +293,7 @@ export default function OnboardingPortal({ token, language = 'en' }) {
                 } catch (e) { /* swallow — never block portal render */ }
             } catch (e) {
                 if (!alive) return;
+                setLinkExpired(!!(e?.expired || e?.details?.expired));
                 setStatus('error');
                 // HttpsError messages come back as `e.message` already
                 // user-friendly ("This invite has expired…" etc.).
@@ -455,6 +461,12 @@ export default function OnboardingPortal({ token, language = 'en' }) {
             {langSwitch}
             <p className="text-lg font-bold mb-1">{tx('Loading your onboarding…', 'Cargando tu onboarding…')}</p>
             <p className="text-xs text-gray-500">{tx('One sec.', 'Un segundo.')}</p>
+        </CenterCard>;
+    }
+    if (status === 'error' && linkExpired) {
+        return <CenterCard>
+            {langSwitch}
+            <ExpiredLinkPanel token={token} tx={tx} />
         </CenterCard>;
     }
     if (status === 'error') {
@@ -654,6 +666,55 @@ export default function OnboardingPortal({ token, language = 'en' }) {
                 </p>
             </div>
         </div>
+    );
+}
+
+// Expired-link screen (2026-12-09). The button asks the server to alert the
+// owners/onboarding admins; a manager then resends a fresh link. Nothing about
+// the hire is shown here — the expired token unlocks nothing.
+function ExpiredLinkPanel({ token, tx }) {
+    const [state, setState] = useState('idle'); // idle | sending | sent | error
+    const ask = async () => {
+        if (state === 'sending' || state === 'sent') return;
+        setState('sending');
+        try {
+            await httpsCallable(functions, 'requestOnboardingLinkRenewal')({ token });
+            setState('sent');
+        } catch (e) {
+            console.warn('renewal request failed', e);
+            setState('error');
+        }
+    };
+    return (
+        <>
+            <p className="text-4xl mb-2">⏰</p>
+            <p className="text-lg font-bold text-amber-800 mb-1">{tx('This link has expired', 'Este enlace ha vencido')}</p>
+            <p className="text-sm text-gray-600">
+                {tx('Onboarding links work for 1 week. Your saved answers and documents are safe.',
+                    'Los enlaces de onboarding funcionan por 1 semana. Tus respuestas y documentos guardados están seguros.')}
+            </p>
+            {state === 'sent' ? (
+                <p className="text-sm font-bold text-green-700 mt-4">
+                    {tx('✅ Your manager has been told. They will send you a new link soon.',
+                        '✅ Le avisamos a tu gerente. Te enviará un enlace nuevo pronto.')}
+                </p>
+            ) : (
+                <>
+                    <button type="button" onClick={ask} disabled={state === 'sending'}
+                        className="mt-4 w-full rounded-xl bg-green-700 text-white font-bold py-3 px-4 disabled:opacity-60">
+                        {state === 'sending'
+                            ? tx('Sending…', 'Enviando…')
+                            : tx('Send me a new link', 'Envíenme un enlace nuevo')}
+                    </button>
+                    {state === 'error' && (
+                        <p className="text-sm text-red-700 mt-2">
+                            {tx('Could not send. Try again, or ask your manager for a new link.',
+                                'No se pudo enviar. Intenta otra vez o pídele a tu gerente un enlace nuevo.')}
+                        </p>
+                    )}
+                </>
+            )}
+        </>
     );
 }
 
