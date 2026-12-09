@@ -6,7 +6,9 @@ import { t } from './data/translations';
 import { isAdmin, isAdminId, DEFAULT_STAFF, LOCATION_LABELS, canSeePage, canViewOnboarding, isManagerRoleTitle, canCountMoney, HIDEABLE_PAGES } from './data/staff';
 import { TEST_MODE, isTestModeStaff, enterTestMode, exitTestMode } from './data/testMode';
 import { startTestActivityLog, recordTestPage } from './data/testActivity';
-import { noteStaffSnapshot, nextStaffRev } from './data/staffDoc';
+import { noteStaffSnapshot, nextStaffRev, latestStaffData } from './data/staffDoc';
+import { deviceTokenMissing, SELF_HEAL_MIN_GAP_MS } from './data/pushSelfHeal';
+import { DEVICE_ID_KEY } from './data/deviceId';
 import { rosterGateOpen, signInStampedRecently, markSignInStamped, SKIP_NO_CHANGE_FLAG } from './data/noChangeSaves';
 import { getReliabilityFlag } from './data/reliabilityFlags';
 import { toast } from './toast';
@@ -1543,6 +1545,67 @@ export default function App() {
         // stayed live all session. Every shape-hash-passing emit now retries;
         // pushRegisteredForRef keeps the happy path to one registration.
     }, [staffName, staffList, rosterGate]);
+
+    // ── Push self-heal (2026-12-09) ─────────────────────────────────────
+    // Andrew: staff "have to log out and exit app" to get chat notifications
+    // back. The effect above registers a phone once per app launch; when the
+    // phone's entry later vanished from the person's record (a coworker
+    // signed in on it, an admin reset) nothing restored it until the app was
+    // killed. Now: every server roster update and every return to the app
+    // re-checks, and re-registers this phone for whoever is signed in on it.
+    // Phones/tablets in the native app only — never shared-iPad mode, never
+    // web — and at most once a minute.
+    useEffect(() => {
+        if (!staffName) {
+            // Signed out (logout or idle relock): the next sign-in, even by
+            // the same person, re-checks the binding instead of trusting
+            // this launch's first registration.
+            pushRegisteredForRef.current = null;
+            return;
+        }
+        let stopped = false;
+        let busy = false;
+        let lastTry = 0;
+        let visTimer = null;
+        const heal = async () => {
+            if (stopped || busy) return;
+            // The launch registration above hasn't finished for this person.
+            if (pushRegisteredForRef.current !== staffName) return;
+            if (isSharedDeviceModeEnabled()) return;
+            let native = false;
+            try { native = !!window.Capacitor?.isNativePlatform?.(); } catch { native = false; }
+            if (!native) return;
+            let deviceId = null;
+            try { deviceId = localStorage.getItem(DEVICE_ID_KEY); } catch { deviceId = null; }
+            if (!deviceTokenMissing(latestStaffData(), staffName, deviceId)) return;
+            if (Date.now() - lastTry < SELF_HEAL_MIN_GAP_MS) return;
+            lastTry = Date.now();
+            busy = true;
+            try {
+                const r = await enableFcmPush(staffName, undefined, undefined);
+                console.log('[push] self-heal re-register:', r?.ok ? (r.persisted === false ? 'not saved' : 'ok') : r?.reason);
+            } catch (e) {
+                console.warn('[push] self-heal failed:', e?.message);
+            } finally {
+                busy = false;
+            }
+        };
+        const onRoster = () => { heal(); };
+        const onVis = () => {
+            if (document.visibilityState !== 'visible') return;
+            // Let an idle relock on resume sign the person out first.
+            clearTimeout(visTimer);
+            visTimer = setTimeout(heal, 2000);
+        };
+        window.addEventListener('ddmau:staffRosterServer', onRoster);
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            stopped = true;
+            clearTimeout(visTimer);
+            window.removeEventListener('ddmau:staffRosterServer', onRoster);
+            document.removeEventListener('visibilitychange', onVis);
+        };
+    }, [staffName]);
     // Load staff list from Firestore.
     //
     // ⚠ DISABLED 2026-05-09: legacy migration block was silently rewriting
@@ -1587,6 +1650,10 @@ export default function App() {
             // short-circuit — stamps bump `rev` without changing the
             // shape, and the admin save guard needs the latest rev.
             noteStaffSnapshot(docSnap.data());
+            // Push self-heal listens for server-confirmed rosters (2026-12-09).
+            if (!docSnap.metadata?.fromCache) {
+                try { window.dispatchEvent(new CustomEvent('ddmau:staffRosterServer')); } catch { /* non-browser */ }
+            }
             const list = docSnap.data().list;
             if (!Array.isArray(list)) {
                 setStaffListReady(true);

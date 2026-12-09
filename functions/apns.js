@@ -128,7 +128,15 @@ async function sendApnsPush(token, payload, opts = {}) {
     // collapseId groups duplicate notifications under the same id -
     // a retry from the Cloud Function replaces the first push instead
     // of stacking two banners.
-    if (payload.tag) note.collapseId = String(payload.tag).slice(0, 64);
+    // 2026-12-09 — chat pushes pass their own collapseId (the notification
+    // doc id) so each message gets its OWN banner like a text message. With
+    // the shared chat tag, every new message in a chat REPLACED the previous
+    // one on the lock screen and staff only ever saw the latest.
+    const collapse = payload.collapseId || payload.tag;
+    if (collapse) note.collapseId = String(collapse).slice(0, 64);
+    // threadId stacks a conversation's banners together in Notification
+    // Center (same as Messages) without replacing any of them.
+    if (payload.threadId) note.threadId = String(payload.threadId).slice(0, 64);
     // payload field is read by the app's onForegroundMessage handler
     // (or pushNotificationActionPerformed for taps).
     note.payload = payload.data || {};

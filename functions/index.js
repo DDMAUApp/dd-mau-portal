@@ -113,6 +113,7 @@ try {
 // (and the other 3) if you want to remove them entirely; otherwise harmless.
 
 const smsHelpers = require("./sms");
+const { chatPushGrouping } = require("./pushGrouping");
 const {
     renderSmsTemplate,
     INBOUND_REPLIES,
@@ -675,13 +676,23 @@ exports.dispatchNotification = onDocumentCreated(
         // legacy "/" (a URL path, not a tab id) to "" → a safe no-op nav
         // (the app just opens); both consumers treat "" as null.
         const pushDeepLink = (notif.deepLink && notif.deepLink !== "/") ? notif.deepLink : "";
+        // 2026-12-09 — Andrew: "the chats need to show up on everyones phones
+        // like text messages." Chat pushes used the per-chat tag as the iOS
+        // collapse id, so each new message REPLACED the last one on the lock
+        // screen (Laura/Myia "don't get all the messages"). Each chat push now
+        // collapses only with itself (a retry of the same notification doc)
+        // and is grouped by conversation instead.
+        const apnsGrouping = chatPushGrouping(notif, snap.id);
+        // Same rule for the web service worker + Android foreground toast,
+        // which replace an on-screen notification that has the same tag.
+        const pushTag = apnsGrouping.collapseId || tag;
         const message = {
             tokens,
             data: {
                 title: pushTitle,
                 body: pushBody,
                 type: notif.type || "",
-                tag,
+                tag: pushTag,
                 deepLink: pushDeepLink,
                 // 2026-08-11 (chat forensics C4) — conversation-level routing.
                 // When the notification carries a chatId, the tap handlers
@@ -806,11 +817,12 @@ exports.dispatchNotification = onDocumentCreated(
                                 badge: unreadCount,
                                 sound: "default",
                                 tag,
+                                ...apnsGrouping,
                                 data: {
                                     title: pushTitle,
                                     body: pushBody,
                                     type: notif.type || "",
-                                    tag,
+                                    tag: pushTag,
                                     deepLink: pushDeepLink,
                                     // 2026-09-17 — parity with the FCM payload above. The
                                     // iOS tap used to land on the chat LIST (no chatId), and
