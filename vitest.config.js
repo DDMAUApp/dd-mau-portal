@@ -26,7 +26,7 @@ export default defineConfig({
         // NOTE the single `*` in the functions/ glob — it matches only the
         // top level of functions/, NOT functions/node_modules/**, which
         // ships thousands of vendored *.test.js files.
-        include: ['src/**/*.{test,spec}.{js,jsx}', 'functions/*.{test,spec}.js'],
+        include: ['src/**/*.{test,spec}.{js,jsx}', 'functions/*.{test,spec}.js', 'saas/**/*.{test,spec}.{js,jsx}'],
         // Coverage isn't wired yet — first goal is to get green tests
         // running in CI, then add coverage tracking once we have a
         // baseline.
