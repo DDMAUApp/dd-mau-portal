@@ -2053,6 +2053,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
             // Returns the mutateStaffList result; on success the local
             // list is synced from the transaction's own output.
             const runRosterMutation = async (mutate) => {
+                // mutate(list, { idFloor }) — idFloor = highest staff id ever used.
                 const res = await mutateStaffList(mutate);
                 if (!res.ok) {
                     // Do NOT log PINs — even console.error breadcrumbs can
@@ -2306,8 +2307,9 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                 // take precedence so an admin who flipped, say, opsAccess
                 // OFF gets that intent.
                 const template = getPositionTemplate(newRole) || {};
-                const res = await runRosterMutation(list => {
-                    const maxId = list.reduce((m, s) => Math.max(m, Number(s?.id) || 0), 0);
+                const res = await runRosterMutation((list, { idFloor = 0 } = {}) => {
+                    // idFloor = highest id ever used (removed people included)
+                    const maxId = Math.max(idFloor, list.reduce((m, s) => Math.max(m, Number(s?.id) || 0), 0));
                     const newStaff = {
                         id: maxId + 1,
                         ...template,
@@ -4075,10 +4077,10 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                                 // skipped, and conflicting PINs get a fresh
                                 // unused one. No optimistic write, so there is
                                 // nothing to roll back on failure.
-                                const res = await runRosterMutation(list => {
+                                const res = await runRosterMutation((list, { idFloor = 0 } = {}) => {
                                     const names = new Set(list.map(s => String(s?.name || '').trim().toLowerCase()));
                                     const pins = new Set(list.map(s => String(s?.pin ?? '').trim()));
-                                    let nextId = list.reduce((m, s) => Math.max(m, Number(s?.id) || 0), 0) + 1;
+                                    let nextId = Math.max(idFloor, list.reduce((m, s) => Math.max(m, Number(s?.id) || 0), 0)) + 1;
                                     const added = [];
                                     let skipped = 0;
                                     for (const r of toAdd) {

@@ -140,6 +140,13 @@ export function applyRosterMutation(data, mutate) {
 //   { ok:false, error, detail }                           error codes:
 //       no_doc | empty_list | empty_name | name_exists | dup_id |
 //       invalid_pin | dup_pin | not_found | <firestore message>
+// Highest staff id ever used, given a roster and the stored high-water mark.
+export function highWaterAfter(list, highWater) {
+    let m = Number(highWater) || 0;
+    for (const s of list || []) { const n = Number(s?.id); if (Number.isFinite(n) && n > m) m = n; }
+    return m;
+}
+
 export async function mutateStaffList(mutate) {
     try {
         const { doc, runTransaction } = await import('firebase/firestore');
@@ -147,14 +154,22 @@ export async function mutateStaffList(mutate) {
         let out = null;
         await watchdogTransaction(runTransaction(db, async (tx) => {
             const ref = doc(db, 'config', 'staff');
+            const metaRef = doc(db, 'config', 'staff_meta');
             const snap = await tx.get(ref);
+            const metaSnap = await tx.get(metaRef);
             if (!snap.exists()) throw rosterError('no_doc');
             const data = snap.data() || {};
-            const applied = applyRosterMutation(data, mutate);
+            // 2026-12-09 review: callers that add people (Admin "Add Staff",
+            // bulk import) get the highest id EVER used as `idFloor`, so a
+            // removed person's id is never handed out again.
+            const highWater = metaSnap.exists() ? Number(metaSnap.data()?.idHighWater) || 0 : 0;
+            const applied = applyRosterMutation(data, (l) => mutate(l, { idFloor: highWater }));
             if (applied.noop) {
                 out = { ok: true, noop: true, list: applied.list, changed: [] };
                 return;
             }
+            const nextHigh = highWaterAfter(applied.list, highWater);
+            if (nextHigh > highWater) tx.set(metaRef, { idHighWater: nextHigh }, { merge: true });
             tx.set(ref, { list: applied.list, rev: nextStaffRev(data) });
             out = { ok: true, noop: false, list: applied.list, changed: applied.changed, result: applied.result };
         }));
@@ -274,7 +289,9 @@ export async function removeStaffRecord({ id, byName }) {
         let out = null;
         await watchdogTransaction(runTransaction(db, async (tx) => {
             const ref = doc(db, 'config', 'staff');
+            const metaRef = doc(db, 'config', 'staff_meta');
             const snap = await tx.get(ref);
+            const metaSnap = await tx.get(metaRef);
             if (!snap.exists()) throw rosterError('no_doc');
             const data = snap.data() || {};
             const list = data.list || [];
@@ -298,6 +315,10 @@ export async function removeStaffRecord({ id, byName }) {
                 archivedBy: byName || 'admin',
                 restored: false,
             });
+            // Remember the removed id so it's never reused (2026-12-09 review).
+            const highWater = metaSnap.exists() ? Number(metaSnap.data()?.idHighWater) || 0 : 0;
+            const nextHigh = highWaterAfter(list, highWater);
+            if (nextHigh > highWater) tx.set(metaRef, { idHighWater: nextHigh }, { merge: true });
             tx.set(ref, { list: applied.list, rev: nextStaffRev(data) });
             out = { ok: true, removed: person, archiveId: archiveRef.id, list: applied.list };
         }));

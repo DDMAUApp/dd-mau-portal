@@ -616,8 +616,12 @@ service cloud.firestore {
       allow list: if false;
       allow create: if request.resource.data.hireId is string
                     && request.resource.data.expiresAt is string;
+      // 2026-12-09 review: the app only ever marks an invite opened
+      // (used/openedAt) — so that's all an update may touch. Stops anyone
+      // pushing expiresAt back out to revive an expired link.
       allow update: if request.resource.data is map
-                    && request.resource.data.hireId == resource.data.hireId;
+                    && request.resource.data.hireId == resource.data.hireId
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used', 'openedAt']);
       allow delete: if false;
     }
 

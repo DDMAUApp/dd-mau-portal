@@ -3648,7 +3648,8 @@ exports.requestOnboardingLinkRenewal = onCall(
         const hireSnap = await hireRef.get();
         if (!hireSnap.exists) return { ok: true };
         const hire = hireSnap.data() || {};
-        if (hire.status === "archived") return { ok: true };
+        // Finished or archived hires don't need a link.
+        if (hire.status === "archived" || hire.status === "complete") return { ok: true };
 
         const nowIso = new Date().toISOString();
         const name = String(hire.name || "A new hire").slice(0, 80);
@@ -4705,7 +4706,20 @@ exports.syncHepAOnUpload = onDocumentWritten(
             files.sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
             const images = files.filter((f) => f.contentType.startsWith("image/")).slice(0, 2);
             let extract = null;
-            if (images.length) {
+            // 2026-12-09 review: anyone can write onboarding_hires today, so
+            // cap the paid AI read — 3 per hire per day, 40 a day overall.
+            // Over the cap the card is still attached, just not read.
+            let aiAllowed = images.length > 0;
+            if (aiAllowed) {
+                try {
+                    await enforceRateLimit({ ip: `hepa-hire-${hireId}`, namespace: "hepa_sync_hire", limit: 3, windowMs: 86_400_000 });
+                    await enforceRateLimit({ ip: "hepa-sync-global-day", namespace: "hepa_sync", limit: 40, windowMs: 86_400_000 });
+                } catch (e) {
+                    aiAllowed = false;
+                    logger.warn(`syncHepAOnUpload: AI read cap reached (hire ${hireId}) — attaching card without reading it`);
+                }
+            }
+            if (aiAllowed) {
                 try { extract = await runHealthDocExtraction(images.map((f) => f.url)); }
                 catch (e) { logger.warn(`syncHepAOnUpload: AI read failed for hire ${hireId} (attaching card anyway):`, e?.message); }
             }
@@ -7004,5 +7018,8 @@ const _staffAuth = makeStaffAuth({
     onCall, HttpsError, db, FieldValue, logger,
     admin: { auth: () => require("firebase-admin/auth").getAuth() },
 });
-exports.pinSignIn = _staffAuth.pinSignIn;
-exports.createStaffLogin = _staffAuth.createStaffLogin;
+// NOT exported yet (2026-12-09 review): taken offline until the app uses
+// them and the takeover/lockout fixes + PINs-off-the-public-list land.
+// exports.pinSignIn = _staffAuth.pinSignIn;
+// exports.createStaffLogin = _staffAuth.createStaffLogin;
+void _staffAuth;

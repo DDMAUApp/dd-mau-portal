@@ -23,3 +23,16 @@ describe('pickStaffId', () => {
         expect(pickStaffId([], 0)).toBe(1);
     });
 });
+
+import { highWaterAfter } from './staffDoc.js';
+describe('highWaterAfter', () => {
+    it('keeps the stored mark when the roster is lower (someone removed)', () => {
+        expect(highWaterAfter([{ id: 5 }, { id: 7 }], 1029)).toBe(1029);
+    });
+    it('rises to the highest roster id', () => {
+        expect(highWaterAfter([{ id: 5 }, { id: 1030 }], 1029)).toBe(1030);
+    });
+    it('ignores missing/odd ids and a missing mark', () => {
+        expect(highWaterAfter([{ id: 'x' }, {}, null, { id: '12' }], undefined)).toBe(12);
+    });
+});
