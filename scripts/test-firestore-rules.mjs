@@ -488,6 +488,23 @@ await allow('onboarding_invites: get by token still works', () => getDoc(doc(db,
 await deny('onboarding_invites: listing every invite is blocked', () => getDocs(collection(db, 'onboarding_invites')));
 await allow('onboarding_invites: admin can still create an invite', () => setDoc(doc(db, 'onboarding_invites', 'tok_new'), { hireId: 'h2', expiresAt: '2099-01-01' }));
 
+// ── 2026-12-09 lockdown: write-only logs ─────────────────────────────
+await allow('pin_audits: app can still add', () => addDoc(collection(db, 'pin_audits'), { name: 'p', at: serverTimestamp() }));
+await deny('pin_audits: nobody can list', () => getDocs(collection(db, 'pin_audits')));
+await allow('onboarding_audits: app can still add', () => addDoc(collection(db, 'onboarding_audits'), { action: 'view' }));
+await deny('onboarding_audits: nobody can list', () => getDocs(collection(db, 'onboarding_audits')));
+await allow('rescued_writes: a stuck-save copy can be added', () => setDoc(doc(db, 'rescued_writes', '20261209_x_1'), { summary: 's', payload: '{}', status: 'new', staffName: 'p' }));
+await deny('rescued_writes: nobody can read', () => getDoc(doc(db, 'rescued_writes', '20261209_x_1')));
+await deny('rescued_writes: nobody can list', () => getDocs(collection(db, 'rescued_writes')));
+await deny('rescued_writes: copies can\'t be overwritten', () => setDoc(doc(db, 'rescued_writes', '20261209_x_1'), { summary: 'x', payload: '{}', status: 'new' }));
+await allow('onboarding_signature_events: app can still add', () => addDoc(collection(db, 'onboarding_signature_events'), { hireId: 'h' }));
+await deny('onboarding_signature_events: nobody can list', () => getDocs(collection(db, 'onboarding_signature_events')));
+await allow('device_seen: daily row can be written', () => setDoc(doc(db, 'device_seen', 'seen_dev1_20261209'), { day: '20261209' }));
+await allow('device_seen: and rewritten the same day', () => setDoc(doc(db, 'device_seen', 'seen_dev1_20261209'), { day: '20261209', appVersion: 'x' }));
+await deny('device_seen: nobody can list', () => getDocs(collection(db, 'device_seen')));
+await deny('recruiting_leads: app can\'t read', () => getDocs(collection(db, 'recruiting_leads')));
+await deny('recruiting_leads: app can\'t write', () => addDoc(collection(db, 'recruiting_leads'), { phone: 'x' }));
+
 // ── Summary ───────────────────────────────────────────────────────────
 console.log(`\n${pass} passed, ${fail} failed`);
 if (failures.length) {

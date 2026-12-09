@@ -120,6 +120,10 @@ service cloud.firestore {
         'onboarding_templates',
         'pairing_codes',
         'pin_audits',
+        'rescued_writes',
+        'onboarding_signature_events',
+        'device_seen',
+        'recruiting_leads',
         'print_jobs',
         'rate_limits',
         'recipe_audits',
@@ -407,8 +411,32 @@ service cloud.firestore {
     // PIN audit log — append-only from clients, read by anyone (admin
     // sees it in the dashboard). NEVER modifiable or deletable.
     match /pin_audits/{auditId} {
-      allow read, create: if true;
-      allow update, delete: if false;
+      // 2026-12-09 lockdown: write-only from the app. No screen reads it
+      // (owner reviews via admin scripts / console).
+      allow create: if true;
+      allow read, update, delete: if false;
+    }
+
+    // 2026-12-09 lockdown — write-only logs. The app only ever ADDS to
+    // these; nothing in the app reads them back (admin scripts / console
+    // do, which bypass rules). Before this they were readable by anyone:
+    // rescued_writes holds full copies of stuck saves (any collection),
+    // onboarding_signature_events holds signing details, device_seen
+    // holds who-is-on-which-device, recruiting_leads holds applicant phones.
+    match /rescued_writes/{id} {
+      allow create: if request.resource.data.keys().hasAll(['summary', 'payload', 'status']);
+      allow read, update, delete: if false;
+    }
+    match /onboarding_signature_events/{id} {
+      allow create: if true;
+      allow read, update, delete: if false;
+    }
+    match /device_seen/{id} {
+      allow create, update: if id.matches('seen_.*');
+      allow read, delete: if false;
+    }
+    match /recruiting_leads/{id} {
+      allow read, write: if false;   // Cloud Functions only (twilioInbound)
     }
 
     // Inventory change audit log — one doc per +/- count change. Two
@@ -645,9 +673,10 @@ service cloud.firestore {
     // Onboarding audit trail — every admin view/download/approve/reject.
     // Append-only.
     match /onboarding_audits/{auditId} {
-      allow read: if true;
+      // 2026-12-09 lockdown: write-only from the app (rows can carry an
+      // invite token). Nothing in the app reads it back.
       allow create: if true;
-      allow update, delete: if false;
+      allow read, update, delete: if false;
     }
 
     // Onboarding fillable PDF templates — admin uploads W-4, MO W-4, DD
