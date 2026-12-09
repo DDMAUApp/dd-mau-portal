@@ -472,6 +472,22 @@ await deny('rice_log old row: fridge stays final', () => updateDoc(riceRef('o1')
 await setDoc(riceRef('o2'), riceBatch({ batchNo: 21 }));
 await allow('rice_log old row: closed as "don\'t know"', () => updateDoc(riceRef('o2'), { status: 'unknown', unknownAt: '2026-11-02T20:00:00.000Z', unknownBy: 'Probe Cook', closeAnswer: 'unknown' }));
 
+// ── 2026-12-09 lockdown: admin-only config docs + invite listing ─────
+for (const id of ['minVersion', 'secrets', 'print_bridge', 'app_flags', 'sms', 'feature_flags']) {
+    await seed(`config/${id}`, { probe: { stringValue: 'x' } });
+    await deny(`config/${id}: app can't write`, () => setDoc(doc(db, 'config', id), { min: '9.9.9' }));
+    await deny(`config/${id}: app can't delete`, () => deleteDoc(doc(db, 'config', id)));
+}
+for (const id of ['minVersion', 'secrets', 'print_bridge', 'app_flags']) {
+    await allow(`config/${id}: app can still read`, () => getDoc(doc(db, 'config', id)));
+}
+await deny('config/sms: app can\'t read', () => getDoc(doc(db, 'config', 'sms')));
+await allow('config/staff: unaffected (still readable)', () => getDoc(doc(db, 'config', 'staff')));
+await seed('onboarding_invites/tok_probe', { hireId: { stringValue: 'h1' }, expiresAt: { stringValue: '2099-01-01' } });
+await allow('onboarding_invites: get by token still works', () => getDoc(doc(db, 'onboarding_invites', 'tok_probe')));
+await deny('onboarding_invites: listing every invite is blocked', () => getDocs(collection(db, 'onboarding_invites')));
+await allow('onboarding_invites: admin can still create an invite', () => setDoc(doc(db, 'onboarding_invites', 'tok_new'), { hireId: 'h2', expiresAt: '2099-01-01' }));
+
 // ── Summary ───────────────────────────────────────────────────────────
 console.log(`\n${pass} passed, ${fail} failed`);
 if (failures.length) {

@@ -151,7 +151,14 @@ service cloud.firestore {
         'onboarding_doc_text',
         'recipes',
         'toast_menu_items',
-        'training_overrides'
+        'training_overrides',
+        // 2026-12-09 lockdown — read-only from the app (admin SDK / scripts only).
+        'minVersion',
+        'secrets',
+        'sms',
+        'print_bridge',
+        'app_flags',
+        'feature_flags'
       ];
     }
 
@@ -222,6 +229,35 @@ service cloud.firestore {
     // fabricate this payload; the real fix is Firebase Auth + admin
     // claim, but this stops casual abuse + makes mass-reload writes
     // traceable in audit replay.
+    // 2026-12-09 lockdown. These config docs are only ever written by admin
+    // scripts / Cloud Functions (admin SDK bypasses rules). Before this they
+    // fell through to the open catch-all, so anyone with the public apiKey
+    // could e.g. set minVersion=9.9.9 and lock every device on the update
+    // screen, or switch SMS on. Reads stay as before for the docs the app
+    // reads (minVersion, secrets, print_bridge, app_flags).
+    match /config/minVersion {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /config/secrets {
+      allow read: if true;   // InsuranceEnrollment reads it — moves server-side next
+      allow write: if false;
+    }
+    match /config/print_bridge {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /config/app_flags {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /config/sms {
+      allow read, write: if false;   // only functions + scripts use it
+    }
+    match /config/feature_flags {
+      allow read, write: if false;   // only functions use it
+    }
+
     match /config/forceRefresh {
       allow read: if true;
       allow write: if request.resource.data.triggeredBy is string
@@ -530,7 +566,11 @@ service cloud.firestore {
     // is the status flip (markUsed / openedAt / etc.). Phase 2 (Firebase
     // Auth) will close this entirely; this is the right gate to add now.
     match /onboarding_invites/{token} {
-      allow read: if true;
+      // 2026-12-09: get-by-token only. The app never lists invites
+      // (OnboardingPortal getDoc, validateOnboardingInvite admin SDK);
+      // listing let anyone collect every live invite link.
+      allow get: if true;
+      allow list: if false;
       allow create: if request.resource.data.hireId is string
                     && request.resource.data.expiresAt is string;
       allow update: if request.resource.data is map
