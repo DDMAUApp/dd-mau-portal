@@ -25,6 +25,9 @@ import {
 } from '../data/health';
 import { notifyStaff } from '../data/notify';
 import { toast } from '../toast';
+import { printViaNative } from '../capacitor-bridge';
+import { TEST_MODE, testModePrintSkipped } from '../data/testMode';
+import { buildInspectionHtml } from '../data/healthInspectionPrint';
 import ModalPortal from './ModalPortal';
 import { PageHeader } from '../v2/PageShell';
 import {
@@ -749,6 +752,34 @@ export default function HealthDepartment({ language = 'en', staffName = '', staf
 
     if (!me) return null;
 
+    // 2026-12-09 — window.print() did nothing in the app (WebViews can't
+    // print themselves). Build a clean page and use the native print sheet;
+    // on the web open it in a new window that prints itself.
+    const printInspection = () => {
+        if (TEST_MODE) { testModePrintSkipped(); return; }
+        const title = `DD Mau — Employee Health Compliance Summary${locFilter !== 'all' ? ` — ${locFilter === 'maryland' ? 'Maryland Heights' : 'Webster'}` : ''}${sideFilter !== 'all' ? ` — ${sideFilter.toUpperCase()}` : ''}`;
+        const rows = filteredRows.map(({ person, rec }) => ({
+            name: person.name,
+            hired: fmtDate(rec?.hiredDate, false),
+            hepA1: rec?.hepA?.exempt ? 'Exempt' : fmtDate(rec?.hepA?.shot1Date, false),
+            hepA2: rec?.hepA?.exempt ? 'Exempt' : fmtDate(rec?.hepA?.shot2Date, false),
+            illnessSigned: rec?.docs?.illness_reporting?.signedAt ? fmtDate(rec.docs.illness_reporting.signedAt.slice(0, 10), false) : '—',
+        }));
+        const generatedLine = `Generated ${new Date().toLocaleDateString()} · ${compliantCount}/${filteredRows.length} fully compliant`;
+        if (window?.Capacitor?.isNativePlatform?.()) {
+            printViaNative(buildInspectionHtml({ title, generatedLine, rows }), 'DD Mau Health Compliance');
+            return;
+        }
+        const w = window.open('', '_blank', 'width=900,height=1000');
+        if (!w) {
+            toast(tx('Pop-up blocked. Allow pop-ups for this site to print.', 'Ventana emergente bloqueada. Permite ventanas emergentes para imprimir.'));
+            return;
+        }
+        w.document.open();
+        w.document.write(buildInspectionHtml({ title, generatedLine, rows, autoPrint: true }));
+        w.document.close();
+    };
+
     return (
         <div className="p-3 sm:p-4">
             <PageHeader icon={HeartPulse} title={tx('Health Department', 'Departamento de Salud')}
@@ -867,7 +898,7 @@ export default function HealthDepartment({ language = 'en', staffName = '', staf
                 <div className="glass-card p-4 bg-white">
                     <div className="flex items-center justify-between mb-3 print:hidden">
                         <p className="text-sm text-dd-text-2">{tx('Clean summary to hand an inspector.', 'Resumen limpio para mostrar a un inspector.')}</p>
-                        <button onClick={() => window.print()} className="glass-button-apple px-4 py-2 rounded-full text-sm flex items-center gap-1.5">
+                        <button onClick={printInspection} className="glass-button-apple px-4 py-2 rounded-full text-sm flex items-center gap-1.5">
                             <Printer size={14} /> {tx('Print', 'Imprimir')}</button>
                     </div>
                     <h2 className="text-lg font-black text-dd-text">DD Mau — Employee Health Compliance Summary{locFilter !== 'all' ? ` — ${locFilter === 'maryland' ? 'Maryland Heights' : 'Webster'}` : ''}{sideFilter !== 'all' ? ` — ${sideFilter.toUpperCase()}` : ''}</h2>
