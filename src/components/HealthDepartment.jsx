@@ -53,6 +53,17 @@ const nameMatches = (typed, expected) => {
 };
 
 // ── Status pill ──────────────────────────────────────────────────────
+// 2026-12-09 — a Hep A card that came over from onboarding automatically
+// (on upload, before any manager approved it) is flagged until reviewed.
+function needsCardReview(rec) {
+    return rec?.hepA?.onboardingCard?.status === 'pending_review';
+}
+function CardReviewChip({ rec, isEs }) {
+    if (!needsCardReview(rec)) return null;
+    return <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 ml-1">
+        📋 {isEs ? 'Revisar tarjeta' : 'Review card'}</span>;
+}
+
 function StatusPill({ status, isEs }) {
     if (status.complete) {
         return <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-dd-sage-50 text-dd-green-700 border border-dd-green/40">
@@ -563,6 +574,7 @@ function StaffRecordModal({ person, record, docsConfig, language, byName, onClos
                 // fields still marks the record reviewed.
                 r.hepA.verifiedBy = byName;
                 r.hepA.verifiedAt = new Date().toISOString();
+                if (r.hepA.onboardingCard) r.hepA.onboardingCard = { ...r.hepA.onboardingCard, status: 'approved', reviewedBy: byName };
                 return r;
             }, byName);
             toast(tx('✅ Saved & verified', '✅ Guardado y verificado'));
@@ -604,6 +616,12 @@ function StaffRecordModal({ person, record, docsConfig, language, byName, onClos
                     </div>
                     {rec.hepA?.exemption?.signedAt && (
                         <p className="text-[11px] text-dd-text-2 mb-1">✍️ {tx('Exemption signed', 'Exención firmada')} ({rec.hepA.exemption.type}) · {rec.hepA.exemption.signedName} · {fmtDate(rec.hepA.exemption.signedAt.slice(0, 10), isEs)}</p>
+                    )}
+                    {needsCardReview(rec) && (
+                        <p className="text-[12px] font-bold text-sky-700 bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1.5 mb-2">
+                            📋 {tx('Hep A card came from onboarding — not reviewed yet. Check the card below against the dates, then tap Save & mark verified.',
+                                'La tarjeta de Hep A vino de la incorporación — aún sin revisar. Compara la tarjeta con las fechas y toca Guardar y marcar verificado.')}
+                        </p>
                     )}
                     {rec.hepA?.verifiedBy && (
                         <p className="text-[11px] text-dd-text-2 mb-2">✓ {tx('Last verified by', 'Verificado por')} {rec.hepA.verifiedBy} · {fmtDate((rec.hepA.verifiedAt || '').slice(0, 10), isEs)}</p>
@@ -885,7 +903,7 @@ export default function HealthDepartment({ language = 'en', staffName = '', staf
                                     <td className="py-2.5 px-2">{status.hepA1 ? <span className="text-dd-green-700 font-semibold">{rec?.hepA?.exempt ? tx('Exempt', 'Exento') : fmtDate(rec?.hepA?.shot1Date, isEs)}</span> : <span className="text-amber-700 font-bold">{tx('Missing', 'Falta')}</span>}</td>
                                     <td className="py-2.5 px-2">{status.hepA2 ? <span className="text-dd-green-700 font-semibold">{rec?.hepA?.exempt ? tx('Exempt', 'Exento') : fmtDate(rec?.hepA?.shot2Date, isEs)}</span> : shot2Due ? <span className="text-red-600 font-bold">{tx('DUE', 'VENCE')}</span> : <span className="text-amber-700 font-bold">{tx('Missing', 'Falta')}</span>}</td>
                                     <td className="py-2.5 px-2">{status.docsSigned}/{status.docsTotal}</td>
-                                    <td className="py-2.5 px-2"><StatusPill status={status} isEs={isEs} /> <ChevronRight size={13} className="inline text-dd-text-2" /></td>
+                                    <td className="py-2.5 px-2"><StatusPill status={status} isEs={isEs} /><CardReviewChip rec={rec} isEs={isEs} /> <ChevronRight size={13} className="inline text-dd-text-2" /></td>
                                 </tr>
                             ))}
                         </tbody>

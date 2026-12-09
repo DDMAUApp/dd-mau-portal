@@ -80,11 +80,35 @@ async function sendOnEnv(env, token, note, opts) {
     } catch (e) {
         return { ok: false, reason: null, error: e?.message || "no provider" };
     }
+    // 2026-12-09 push audit — the apn library has no request timeout, and
+    // the provider (one HTTP/2 connection) is cached forever. A connection
+    // that died while the instance sat idle could hang a send until the
+    // function's 60s timeout, losing every iPhone after it. 8s cap; on a
+    // timeout or transport error drop the cached provider so the next send
+    // opens a fresh connection, and try once more.
+    const sendOnce = async () => {
+        let timer;
+        try {
+            return await Promise.race([
+                provider.send(note, token),
+                new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("apns send timeout")), 8000); }),
+            ]);
+        } finally { clearTimeout(timer); }
+    };
     let result;
     try {
-        result = await provider.send(note, token);
+        result = await sendOnce();
     } catch (e) {
-        return { ok: false, reason: null, error: e?.message || "send threw" };
+        try { provider.shutdown(); } catch { /* already dead */ }
+        if (_providers[env] === provider) _providers[env] = null;
+        try {
+            provider = getProvider(env, opts);
+            result = await sendOnce();
+        } catch (e2) {
+            try { provider.shutdown(); } catch { /* ignore */ }
+            if (_providers[env] === provider) _providers[env] = null;
+            return { ok: false, reason: null, error: e2?.message || e?.message || "send threw" };
+        }
     }
     if (result?.sent?.length > 0) return { ok: true };
     const f = result?.failed?.[0];

@@ -866,6 +866,13 @@ export function installFirestoreRevive() {
         const was = hiddenAt;
         hiddenAt = null;
         if (was != null) noteResume();
+        // 2026-12-09 — one app-wide "back in the foreground" signal for
+        // screens that re-check the server (chat list + thread). Fired from
+        // BOTH visibilitychange and Capacitor appStateChange: iOS often skips
+        // visibilitychange when it suspends the WebView.
+        if (was != null) {
+            try { window.dispatchEvent(new CustomEvent('ddmau:resume', { detail: { hiddenMs: Date.now() - was } })); } catch { /* non-browser */ }
+        }
         if (was != null && Date.now() - was > RESUME_STALE_MS) {
             reviveFirestore('resume');
             // Post-resume probe (2026-08-29, ST1): don't wait up to

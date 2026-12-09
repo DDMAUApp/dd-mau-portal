@@ -114,6 +114,7 @@ try {
 
 const smsHelpers = require("./sms");
 const { chatPushGrouping } = require("./pushGrouping");
+const chatAudience = require("./chatAudience");
 const {
     renderSmsTemplate,
     INBOUND_REPLIES,
@@ -223,6 +224,9 @@ exports.dispatchNotification = onDocumentCreated(
         const me = list.find((s) => s.name === forStaff);
         if (!me || !Array.isArray(me.fcmTokens) || me.fcmTokens.length === 0) {
             logger.info(`no FCM tokens for ${forStaff}, skipping push`);
+            // 2026-12-09 push audit — leave a record on the notification so
+            // "who didn't get it?" can be answered from the data.
+            try { await snap.ref.update({ push: { status: me ? "no_device" : "not_on_roster", at: FieldValue.serverTimestamp() } }); } catch { /* best-effort */ }
             return;
         }
 
@@ -656,14 +660,22 @@ exports.dispatchNotification = onDocumentCreated(
         // no documents are returned, only the size. If the query
         // throws we fall back to 1 so the badge still shows
         // something rather than silently going blank.
+        // 2026-12-09 — the badge counts unread CHAT notifications only (like
+        // a phone's Messages app). It counted every unread notification of
+        // every type ever (Laura: 792), so the number meant nothing and
+        // nobody could tell when a real message was waiting. A non-chat push
+        // adds itself (+1) so it still shows.
         let unreadCount = 1;
         try {
+            const CHAT_BADGE_TYPES = ["chat_message", "chat_mention", "chat_reply"];
             const agg = await db.collection("notifications")
                 .where("forStaff", "==", forStaff)
                 .where("read", "==", false)
+                .where("type", "in", CHAT_BADGE_TYPES)
                 .count()
                 .get();
-            unreadCount = Math.max(1, agg.data().count || 1);
+            const isChat = CHAT_BADGE_TYPES.includes(notif.type);
+            unreadCount = Math.max(1, (agg.data().count || 0) + (isChat ? 0 : 1));
         } catch (e) {
             logger.warn(`unread count failed for ${forStaff} (using badge=1):`, e?.message);
         }
@@ -786,6 +798,8 @@ exports.dispatchNotification = onDocumentCreated(
         // (log + leave tokens in place). Andrew can set the secrets
         // later and existing tokens get delivered on the next push.
         const apnsDeadTokens = [];
+        let apnsOk = 0;
+        let apnsFail = 0;
         if (iosTokens.length > 0) {
             let apnsKey, apnsKeyId, apnsTeamId, apnsProduction;
             try {
@@ -843,8 +857,10 @@ exports.dispatchNotification = onDocumentCreated(
                             },
                         );
                         if (r.success) {
+                            apnsOk += 1;
                             logger.info(`APNs push delivered for ${forStaff}: token ${iosTok.slice(0, 12)}…`);
                         } else {
+                            apnsFail += 1;
                             logger.warn(`APNs delivery failed for ${forStaff}: token ${iosTok.slice(0, 12)}… reason=${r.error}`);
                             // BadDeviceToken / Unregistered → prune.
                             if (r.deadToken) apnsDeadTokens.push(iosTok);
@@ -875,7 +891,9 @@ exports.dispatchNotification = onDocumentCreated(
         const deadCodes = new Set([
             "messaging/registration-token-not-registered",
             "messaging/invalid-registration-token",
-            "messaging/invalid-argument",
+            // 2026-12-09 push audit — NOT "messaging/invalid-argument": FCM
+            // returns it for ANY bad request (e.g. a payload over 4KB), and
+            // pruning on it wiped every good Android/web token the person had.
         ]);
         const deadTokens = [...apnsDeadTokens];
         for (let i = 0; i < tokens.length; i++) {
@@ -913,6 +931,18 @@ exports.dispatchNotification = onDocumentCreated(
                 logger.warn(`dispatchNotification: token-prune txn failed for ${forStaff}:`, e?.message);
             }
         }
+        // 2026-12-09 push audit — delivery record on the notification.
+        try {
+            await snap.ref.update({ push: {
+                status: (fcmResult.successCount + apnsOk) > 0 ? "sent" : "failed",
+                fcmOk: fcmResult.successCount || 0,
+                fcmFail: fcmResult.failureCount || 0,
+                apnsOk,
+                apnsFail,
+                pruned: deadTokens.length,
+                at: FieldValue.serverTimestamp(),
+            } });
+        } catch { /* best-effort */ }
     }
 );
 
@@ -4531,6 +4561,78 @@ exports.aiExtractMenu = onCall(
 const { makeCateringDistance } = require("./cateringDistance");
 exports.cateringDistance = makeCateringDistance({ onCall, HttpsError, db });
 
+// ── 2026-12-09 — Hep A card: onboarding → Health Dept on UPLOAD ──
+// Andrew: cards uploaded in onboarding weren't showing on the Health tab
+// (6 staff, some since August) because the copy only ran when a manager
+// tapped Approve. Now the card copies over as soon as it's submitted (or the
+// hire is linked to staff), AI-reads the shot dates, and is flagged "not yet
+// reviewed" on the Health tab. Hand-entered dates are never overwritten.
+const hepASync = require("./hepAOnboardingSync");
+exports.syncHepAOnUpload = onDocumentWritten(
+    {
+        document: "onboarding_hires/{hireId}",
+        region: "us-central1",
+        maxInstances: 3,
+        timeoutSeconds: 180,
+        memory: "512MiB",
+        secrets: [ANTHROPIC_API_KEY],
+    },
+    async (event) => {
+        const before = event.data?.before?.exists ? event.data.before.data() : null;
+        const after = event.data?.after?.exists ? event.data.after.data() : null;
+        if (!hepASync.shouldSyncHepA(before, after)) return;
+        const hireId = event.params.hireId;
+        const staffId = String(after.staffRecordId);
+        try {
+            const { getStorage } = require("firebase-admin/storage");
+            const bucket = getStorage().bucket();
+            const [objs] = await bucket.getFiles({ prefix: `onboarding/${hireId}/hep_a_record/` });
+            if (!objs.length) { logger.info(`syncHepAOnUpload: no card files for hire ${hireId}`); return; }
+            const files = [];
+            for (const o of objs) {
+                const md = o.metadata || {};
+                let token = String(md.metadata?.firebaseStorageDownloadTokens || "").split(",")[0];
+                if (!token) {
+                    token = require("crypto").randomUUID();
+                    await o.setMetadata({ metadata: { firebaseStorageDownloadTokens: token } });
+                }
+                files.push({
+                    path: o.name,
+                    updated: md.updated || "",
+                    contentType: md.contentType || "",
+                    url: `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(o.name)}?alt=media&token=${token}`,
+                });
+            }
+            files.sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
+            const images = files.filter((f) => f.contentType.startsWith("image/")).slice(0, 2);
+            let extract = null;
+            if (images.length) {
+                try { extract = await runHealthDocExtraction(images.map((f) => f.url)); }
+                catch (e) { logger.warn(`syncHepAOnUpload: AI read failed for hire ${hireId} (attaching card anyway):`, e?.message); }
+            }
+            const roster = ((await db.doc("config/staff").get()).data() || {}).list || [];
+            const person = roster.find((s) => String(s.id) === staffId);
+            const ref = db.doc(`health_records/${staffId}`);
+            let result = null;
+            await db.runTransaction(async (tx) => {
+                const snap = await tx.get(ref);
+                result = hepASync.mergeHepAIntoRecord(snap.exists ? snap.data() : null, {
+                    staffId,
+                    staffName: person?.name || after.name || "",
+                    files,
+                    extract,
+                    reviewStatus: after.checklist?.hep_a_record?.status,
+                    nowIso: new Date().toISOString(),
+                });
+                tx.set(ref, result.rec);
+            });
+            logger.info(`syncHepAOnUpload: hire ${hireId} → health_records/${staffId}: +${result.addedDates} dates, +${result.addedFiles} card file(s), AI read ${extract ? "ok" : "none"}`);
+        } catch (e) {
+            logger.error(`syncHepAOnUpload failed for hire ${hireId}:`, e);
+        }
+    },
+);
+
 exports.aiExtractHealthDoc = onCall(
     {
         region: "us-central1",
@@ -6449,16 +6551,63 @@ exports.emptyDeliveredInventoryCarts = onSchedule(
 // that stamps serverFanout. Old clients never stamp → CF no-ops →
 // their client-side fan-out still runs. No gap, no doubles.
 // ═══════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════
+// CHAT AUDIENCE SYNC — 2026-12-09 chat audit (Andrew: "make sure all staff
+// see the chats that are meant for them").
+// On every roster change that touches membership (name/role/location/side/
+// active — NOT sign-in stamps or push tokens), add anyone missing from:
+//   • groups with an autoAudience (FOH Webster, BOH Maryland, …)
+//   • the 📣 Announcements channel (everyone active)
+// ADD-only (same as the app). Before this, new hires joined only when a
+// manager opened the Chat tab, and Announcements only when someone posted.
+// ═══════════════════════════════════════════════════════════════════
+exports.syncChatAudiences = onDocumentWritten(
+    { document: "config/staff", region: "us-central1", maxInstances: 1 },
+    async (event) => {
+        const before = event.data?.before?.exists ? (event.data.before.data() || {}).list : null;
+        const after = event.data?.after?.exists ? (event.data.after.data() || {}).list : null;
+        if (!Array.isArray(after) || after.length === 0) return;
+        if (Array.isArray(before) && chatAudience.membershipSignature(before) === chatAudience.membershipSignature(after)) return;
+        try {
+            const [groups, ann] = await Promise.all([
+                db.collection("chats").where("autoAudience", "in", chatAudience.AUDIENCE_AUTO_KEYS).get(),
+                db.doc("chats/channel_announcements").get(),
+            ]);
+            const chats = groups.docs.map((d) => ({ id: d.id, ...d.data() }));
+            if (ann.exists) chats.push({ id: ann.id, ...ann.data() });
+            const plan = chatAudience.planAudienceAdds(chats, after);
+            for (const p of plan) {
+                await db.doc(`chats/${p.id}`).update({ members: FieldValue.arrayUnion(...p.add) });
+                logger.info(`syncChatAudiences: added ${p.add.join(", ")} to ${p.id}`);
+            }
+            if (plan.length === 0) logger.info("syncChatAudiences: every audience chat already complete");
+        } catch (e) {
+            logger.error("syncChatAudiences failed:", e);
+        }
+    },
+);
+
 exports.onChatMessageCreated = onDocumentCreated(
     {
         document: "chats/{chatId}/messages/{messageId}",
         region: "us-central1",
-        retry: false,
+        // 2026-12-09 push audit — retry ON. With retry off, one failed chat
+        // read or a few failed notification writes (cold start, deploy
+        // boundary) meant those people never got the push or the bell entry,
+        // with nothing on record. Safe now: notification ids are
+        // deterministic (chatmsg_<message>_<person>, create-only), so a retry
+        // only fills in the people who were missed. Gives up after 10 min.
+        retry: true,
     },
     async (event) => {
         const msg = event.data?.data();
         if (!msg || msg.serverFanout !== true) return;
         const { chatId, messageId } = event.params;
+        const eventAgeMs = Date.now() - Date.parse(event.time || "");
+        if (Number.isFinite(eventAgeMs) && eventAgeMs > 10 * 60 * 1000) {
+            logger.error(`onChatMessageCreated: giving up on retries after ${Math.round(eventAgeMs / 1000)}s (chat ${chatId}, msg ${messageId})`);
+            return;
+        }
         const sender = String(msg.senderName || "").trim();
         if (!sender) return;
 
@@ -6468,8 +6617,8 @@ exports.onChatMessageCreated = onDocumentCreated(
             if (!chatSnap.exists) return;
             chat = chatSnap.data() || {};
         } catch (e) {
-            logger.error(`onChatMessageCreated: chat read failed (${chatId}):`, e);
-            return;
+            logger.error(`onChatMessageCreated: chat read failed (${chatId}) — will retry:`, e);
+            throw e;
         }
         if (chat.deletedAt) return; // soft-deleted chat — no fan-out
 
@@ -6525,23 +6674,36 @@ exports.onChatMessageCreated = onDocumentCreated(
             await db.runTransaction(async (tx) => {
                 const cs = await tx.get(chatRef);
                 if (!cs.exists) return;
-                const cur = (cs.data() || {}).lastMessage || null;
+                const csData = cs.data() || {};
+                const cur = csData.lastMessage || null;
                 const curMs = cur?.ts?.toMillis ? cur.ts.toMillis() : 0;
-                const update = {
-                    [`typingByName.${sender}`]: null,
-                    [`lastReadByName.${sender}`]: FieldValue.serverTimestamp(),
-                };
+                // 2026-12-09 push audit —
+                //  • FieldPath, not a "typingByName.<name>" string: a name
+                //    ending in "." or containing "~*/[]" threw and failed the
+                //    whole preview update for every message that person sent.
+                //  • Sender's read marker = this MESSAGE's time (never moves
+                //    backwards), not "now": on a cold start "now" was seconds
+                //    later and swallowed a quick reply — it never showed
+                //    unread for the sender.
+                const args = [new FieldPath("typingByName", sender), null];
+                const readCur = csData.lastReadByName?.[sender];
+                const readCurMs = readCur?.toMillis ? readCur.toMillis() : 0;
+                if (msg.createdAt?.toMillis) {
+                    if (msg.createdAt.toMillis() > readCurMs) args.push(new FieldPath("lastReadByName", sender), msg.createdAt);
+                } else {
+                    args.push(new FieldPath("lastReadByName", sender), FieldValue.serverTimestamp());
+                }
                 if (curMs <= myMs) {
-                    update.lastMessage = {
+                    args.push("lastMessage", {
                         text: preview.slice(0, 200),
                         sender,
                         ts: msgTs,
                         type,
                         id: messageId,
-                    };
-                    update.lastActivityAt = msgTs;
+                    });
+                    args.push("lastActivityAt", msgTs);
                 }
-                tx.update(chatRef, update);
+                tx.update(chatRef, ...args);
             });
         } catch (e) {
             logger.warn(`onChatMessageCreated: preview update failed (${chatId}):`, e?.message);
@@ -6577,7 +6739,9 @@ exports.onChatMessageCreated = onDocumentCreated(
                     ? `↩ "${replySnippet}"\n${sender}: ${preview.slice(0, 80)}`
                     : `${sender}: ${preview.slice(0, 120)}`)
                 : body.slice(0, 140);
-            await db.collection("notifications").add({
+            // Deterministic id + create(): a retry skips people already done.
+            const notifId = `chatmsg_${messageId}_${to}`.replace(/\//g, "_").slice(0, 1400);
+            try { await db.collection("notifications").doc(notifId).create({
                 forStaff: to,
                 type: notifType,
                 title: notifTitle,
@@ -6599,11 +6763,15 @@ exports.onChatMessageCreated = onDocumentCreated(
                 createdAt: FieldValue.serverTimestamp(),
                 read: false,
                 createdBy: sender,
-            });
+            }); } catch (e) {
+                if (e?.code === 6 || /already exists/i.test(e?.message || "")) return;   // done on an earlier try
+                throw e;
+            }
         }));
         const failed = results.filter((r) => r.status === "rejected").length;
         if (failed > 0) {
-            logger.error(`onChatMessageCreated: ${failed}/${recipients.length} notification writes failed (chat ${chatId}, msg ${messageId})`);
+            logger.error(`onChatMessageCreated: ${failed}/${recipients.length} notification writes failed (chat ${chatId}, msg ${messageId}) — will retry`);
+            throw new Error(`fan-out incomplete: ${failed}/${recipients.length}`);
         } else {
             logger.info(`onChatMessageCreated: fanned out ${recipients.length} notifications (chat ${chatId}, type ${type})`);
         }

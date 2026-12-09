@@ -2166,7 +2166,13 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                     const finalBirthday = /^\d{2}-\d{2}$/.test(editBirthday)
                         ? editBirthday
                         : (editBirthday === '' ? '' : (s.birthday || ''));
-                    return { ...s, name: finalName, pin: editPin, role: editRole, location: finalLocation, scheduleHome: finalScheduleHome, opsAccess: editOpsAccess, recipesAccess: editRecipesAccess, viewLabor: editViewLabor, canCountMoney: editCanCountMoney, healthAccess: editHealthAccess, canViewClockedIn: editCanViewClockedIn, shiftLead: editShiftLead, isMinor: editIsMinor, hideFromSchedule: editHideFromSchedule, scheduleSide: editScheduleSide, targetHours: Number(editTargetHours) || 0, birthday: finalBirthday, canEditScheduleFOH: editCanEditScheduleFOH, canEditScheduleBOH: editCanEditScheduleBOH, preferredLanguage: editPreferredLanguage, homeView: editHomeView, hiddenPages: editHiddenPages, testMode: editTestMode && !ADMIN_IDS.includes(s.id) };
+                    // 2026-12-09 chat audit — only a REAL rename writes the name. A plain
+                    // edit used to write this device's copy of the name, which could
+                    // put an old spelling back on the roster (if this device's roster
+                    // was behind) while the "name didn't change" path skipped the
+                    // chat/schedule fan-out — chats and roster then disagreed
+                    // ("Fuijun Mok" vs "Fui jun Mok": he lost 5 chats).
+                    return { ...s, name: rename ? finalName : s.name, pin: editPin, role: editRole, location: finalLocation, scheduleHome: finalScheduleHome, opsAccess: editOpsAccess, recipesAccess: editRecipesAccess, viewLabor: editViewLabor, canCountMoney: editCanCountMoney, healthAccess: editHealthAccess, canViewClockedIn: editCanViewClockedIn, shiftLead: editShiftLead, isMinor: editIsMinor, hideFromSchedule: editHideFromSchedule, scheduleSide: editScheduleSide, targetHours: Number(editTargetHours) || 0, birthday: finalBirthday, canEditScheduleFOH: editCanEditScheduleFOH, canEditScheduleBOH: editCanEditScheduleBOH, preferredLanguage: editPreferredLanguage, homeView: editHomeView, hiddenPages: editHiddenPages, testMode: editTestMode && !ADMIN_IDS.includes(s.id) };
                 }));
                 // runRosterMutation already toasted on bad PIN / duplicate
                 // name / write error. Bail before fanning out a rename.

@@ -302,3 +302,31 @@ export function mergeServerMessages(serverList, current) {
         .filter((m) => m && m._pending && !ids.has(m.id));
     return pending.length ? [...server, ...pending] : server;
 }
+
+// 2026-12-09 — "New messages" line (like a phone's Messages / WhatsApp): the
+// first message from SOMEONE ELSE newer than the read marker this phone had
+// when the thread opened. null when nothing's unread, or the person never read
+// this chat (a line above everything says nothing).
+export function firstUnreadMessageId(messages, readMs, me) {
+    if (!readMs || !me) return null;
+    for (const m of (Array.isArray(messages) ? messages : [])) {
+        if (!m || m.senderName === me || m._pending) continue;
+        const ms = tsToMillis(m.createdAt);
+        if (ms && ms > readMs) return m.id || null;
+    }
+    return null;
+}
+
+// "↓ N new" button: messages from others after `anchorId` (the newest
+// message when the viewer scrolled up). Anchor gone from the window → count
+// every other-sender message loaded (it's at least that many).
+export function countNewAfter(messages, anchorId, me) {
+    if (!anchorId || !Array.isArray(messages)) return 0;
+    const i = messages.findIndex(m => m && m.id === anchorId);
+    let n = 0;
+    for (let j = i + 1; j < messages.length; j++) {
+        const m = messages[j];
+        if (m && m.senderName !== me) n += 1;
+    }
+    return n;
+}

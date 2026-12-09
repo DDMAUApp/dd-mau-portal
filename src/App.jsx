@@ -12,7 +12,7 @@ import { DEVICE_ID_KEY } from './data/deviceId';
 import { rosterGateOpen, signInStampedRecently, markSignInStamped, SKIP_NO_CHANGE_FLAG } from './data/noChangeSaves';
 import { getReliabilityFlag } from './data/reliabilityFlags';
 import { toast } from './toast';
-import { enableFcmPush, disableFcmPush, onForegroundMessage, onPushTapNavigate, isSharedDevice, isSharedDeviceModeEnabled } from './messaging';
+import { enableFcmPush, disableFcmPush, onForegroundMessage, onPushTapNavigate, isSharedDevice, isSharedDeviceModeEnabled, LAST_PUSH_TOKEN_KEY } from './messaging';
 import { playKitchenBell } from './data/bell';
 // Components — eagerly loaded (needed immediately)
 import HomePage from './components/HomePage';
@@ -1459,6 +1459,11 @@ export default function App() {
     // (visible in the device console). The ref caps it to one; the foreground
     // listener below is still (re)attached on every run so it stays alive.
     const pushRegisteredForRef = useRef(null);
+    // 2026-12-09 push audit — "the launch registration has FINISHED for this
+    // person" (any result). The self-heal waits on this, not on success: when
+    // the first registration failed (bad Wi-Fi, Apple timeout) the heal was
+    // switched off for the whole session — exactly when it was needed.
+    const pushAttemptedForRef = useRef(null);
     // Flag skipNoChangeTx: boot saves wait for the real roster. Always true with the flag off.
     const rosterGate = rosterGateOpen(staffListReady);
     useEffect(() => {
@@ -1482,6 +1487,7 @@ export default function App() {
                     // the whole session (their pushes on this phone).
                     // Not latching means the effect retries on the next
                     // staffList emit until the rebind sticks.
+                    pushAttemptedForRef.current = staffName;
                     if (result.ok && result.persisted !== false) {
                         pushRegisteredForRef.current = staffName; registered = true;
                     } else if (result.ok) {
@@ -1561,6 +1567,7 @@ export default function App() {
             // the same person, re-checks the binding instead of trusting
             // this launch's first registration.
             pushRegisteredForRef.current = null;
+            pushAttemptedForRef.current = null;
             return;
         }
         let stopped = false;
@@ -1570,19 +1577,25 @@ export default function App() {
         const heal = async () => {
             if (stopped || busy) return;
             // The launch registration above hasn't finished for this person.
-            if (pushRegisteredForRef.current !== staffName) return;
+            if (pushAttemptedForRef.current !== staffName && pushRegisteredForRef.current !== staffName) return;
             if (isSharedDeviceModeEnabled()) return;
             let native = false;
             try { native = !!window.Capacitor?.isNativePlatform?.(); } catch { native = false; }
             if (!native) return;
             let deviceId = null;
             try { deviceId = localStorage.getItem(DEVICE_ID_KEY); } catch { deviceId = null; }
-            if (!deviceTokenMissing(latestStaffData(), staffName, deviceId)) return;
+            let currentToken = null;
+            try { currentToken = localStorage.getItem(LAST_PUSH_TOKEN_KEY); } catch { currentToken = null; }
+            // Launch registration failed → the roster may still look fine
+            // (an old entry) but this session never confirmed it: retry too.
+            const unconfirmed = pushRegisteredForRef.current !== staffName;
+            if (!unconfirmed && !deviceTokenMissing(latestStaffData(), staffName, deviceId, currentToken)) return;
             if (Date.now() - lastTry < SELF_HEAL_MIN_GAP_MS) return;
             lastTry = Date.now();
             busy = true;
             try {
                 const r = await enableFcmPush(staffName, undefined, undefined);
+                if (!stopped && r?.ok && r.persisted !== false) pushRegisteredForRef.current = staffName;
                 console.log('[push] self-heal re-register:', r?.ok ? (r.persisted === false ? 'not saved' : 'ok') : r?.reason);
             } catch (e) {
                 console.warn('[push] self-heal failed:', e?.message);
@@ -1597,12 +1610,19 @@ export default function App() {
             clearTimeout(visTimer);
             visTimer = setTimeout(heal, 2000);
         };
+        // iOS often skips visibilitychange on resume — also take the app-wide
+        // resume signal (fired from Capacitor's appStateChange too).
+        const onResume = () => { clearTimeout(visTimer); visTimer = setTimeout(heal, 2000); };
         window.addEventListener('ddmau:staffRosterServer', onRoster);
+        window.addEventListener('ddmau:pushTokenChanged', onRoster);
+        window.addEventListener('ddmau:resume', onResume);
         document.addEventListener('visibilitychange', onVis);
         return () => {
             stopped = true;
             clearTimeout(visTimer);
             window.removeEventListener('ddmau:staffRosterServer', onRoster);
+            window.removeEventListener('ddmau:pushTokenChanged', onRoster);
+            window.removeEventListener('ddmau:resume', onResume);
             document.removeEventListener('visibilitychange', onVis);
         };
     }, [staffName]);
@@ -2812,7 +2832,7 @@ export default function App() {
             // sit on the sage page background; cards inside them stay white.
             // We negate the top-level dark backgrounds some legacy components
             // ship with via a CSS reset class that the tab itself defines.
-            if (activeTab === 'chat') return <PageErrorBoundary tabName="Chat" language={language}><ChatCenter language={language} staffName={staffName} staffList={staffList} setStaffList={setStaffList} isAdmin={staffIsAdmin} isManager={isManager} storeLocation={effectiveLocation} /></PageErrorBoundary>;
+            if (activeTab === 'chat') return <PageErrorBoundary tabName="Chat" language={language}><ChatCenter language={language} staffName={staffName} staffList={staffList} rosterReady={staffListReady} setStaffList={setStaffList} isAdmin={staffIsAdmin} isManager={isManager} storeLocation={effectiveLocation} /></PageErrorBoundary>;
             if (activeTab === 'training' && canSeePage(currentStaffRecord, 'training')) return <PageErrorBoundary tabName="Training" language={language}><TrainingHub staffName={staffName} language={language} staffList={staffList} isManager={isManager} /></PageErrorBoundary>;
             if (activeTab === 'operations' && hasOpsAccess) return <PageErrorBoundary tabName="Operations" language={language}><Operations language={language} staffList={operationsStaffList} staffName={staffName} storeLocation={effectiveLocation} onGoHome={() => setActiveTab('home')} /></PageErrorBoundary>;
             if (activeTab === 'mytasks') return <PageErrorBoundary tabName="My Tasks" language={language}><MyTasksPanel language={language} staffName={staffName} staffList={staffList} isAdmin={staffIsAdmin} isManager={isManager} /></PageErrorBoundary>;

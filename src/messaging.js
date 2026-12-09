@@ -123,6 +123,9 @@ async function loadNativePushPlugin() {
             // "dd_default_channel", so we create that exact channel at HIGH
             // importance below. createChannel is Android-only in the plugin.
             createChannel: p.createChannel ? p.createChannel.bind(p) : null,
+            // 2026-12-09 — clear a chat's banners once it's been read.
+            getDeliveredNotifications: p.getDeliveredNotifications ? p.getDeliveredNotifications.bind(p) : null,
+            removeDeliveredNotifications: p.removeDeliveredNotifications ? p.removeDeliveredNotifications.bind(p) : null,
         };
     } catch (e) {
         console.warn("[push][native] @capacitor/push-notifications import failed:", e?.message);
@@ -137,7 +140,51 @@ async function loadNativePushPlugin() {
 //   APNs registration on iOS can take 1-3 seconds on first launch
 //   because the OS has to round-trip to Apple. 15s timeout covers
 //   slow networks while still giving up before the user notices.
+// 2026-12-09 push audit — Android can hand the app a NEW token later (FCM
+// rotates them); the wrapper below stops listening after the first one, so a
+// rotation went unnoticed and pushes went to the dead token until it was
+// pruned. One permanent listener remembers the newest token; the App's push
+// self-heal compares it with what the roster holds and re-binds on mismatch.
+export const LAST_PUSH_TOKEN_KEY = 'ddmau:lastPushToken';
+let _tokenWatchInstalled = false;
+function watchNativeTokenChanges(plugin) {
+    if (_tokenWatchInstalled) return;
+    _tokenWatchInstalled = true;
+    try {
+        plugin.addListener('registration', (t) => {
+            const v = t?.value;
+            if (!v) return;
+            let prev = null;
+            try { prev = localStorage.getItem(LAST_PUSH_TOKEN_KEY); localStorage.setItem(LAST_PUSH_TOKEN_KEY, v); } catch { /* private mode */ }
+            if (prev && prev !== v) {
+                try { window.dispatchEvent(new CustomEvent('ddmau:pushTokenChanged')); } catch { /* ignore */ }
+            }
+        }).catch(() => { _tokenWatchInstalled = false; });
+    } catch { _tokenWatchInstalled = false; }
+}
+
+// 2026-12-09 — one banner per message now (v1.0.535), so a read
+// conversation left a pile of banners in Notification Center. Opening a chat
+// removes that chat's delivered banners (native app only; best-effort).
+export async function clearDeliveredChatNotifications(chatId) {
+    if (!chatId) return;
+    try {
+        if (!window.Capacitor?.isNativePlatform?.()) return;
+        const plugin = await loadNativePushPlugin();
+        if (!plugin?.getDeliveredNotifications || !plugin?.removeDeliveredNotifications) return;
+        const res = await plugin.getDeliveredNotifications();
+        const list = Array.isArray(res?.notifications) ? res.notifications : [];
+        const mine = list.filter((n) => {
+            const d = n?.data || {};
+            const cid = d.chatId || d?.data?.chatId || d?.aps?.chatId;
+            return cid && String(cid) === String(chatId);
+        });
+        if (mine.length) await plugin.removeDeliveredNotifications({ notifications: mine });
+    } catch { /* older native build / no permission — harmless */ }
+}
+
 function registerForNativePush(plugin, timeoutMs = 15000) {
+    watchNativeTokenChanges(plugin);
     return new Promise((resolve, reject) => {
         let settled = false;
         let regSub = null;
@@ -486,6 +533,7 @@ async function enableNativePush(staffName, staffList, setStaffList, opts = {}) {
         return { ok: false, reason: "register-failed", error: e?.message };
     }
     if (!token) return { ok: false, reason: "no-token" };
+    try { localStorage.setItem(LAST_PUSH_TOKEN_KEY, token); } catch { /* private mode */ }
 
     // 3) Persistence — Step 2 LIVE (2026-06-03).
     //    Backend (dispatchNotification + functions/apns.js) is now wired

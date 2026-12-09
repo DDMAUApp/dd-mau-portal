@@ -18,3 +18,14 @@ describe('deviceTokenMissing', () => {
         expect(deviceTokenMissing(roster([]), null, 'dev1')).toBe(false);              // signed out
     });
 });
+
+describe('token rotation (2026-12-09 push audit)', () => {
+    const data = { list: [{ name: 'Myia', fcmTokens: [{ token: 'old', deviceId: 'd1' }] }] };
+    it('same device but a NEW token from Google/Apple → missing (re-bind)', () => {
+        expect(deviceTokenMissing(data, 'Myia', 'd1', 'new')).toBe(true);
+    });
+    it('same token → fine', () => {
+        expect(deviceTokenMissing(data, 'Myia', 'd1', 'old')).toBe(false);
+        expect(deviceTokenMissing(data, 'Myia', 'd1', null)).toBe(false);
+    });
+});

@@ -31,6 +31,8 @@ import {
     updateDoc as _fsUpdateDoc,
     getDoc as _fsGetDoc,
     getDocs as _fsGetDocs,
+    getDocsFromServer as _fsGetDocsFromServer,
+    getDocFromServer as _fsGetDocFromServer,
 } from 'firebase/firestore';
 // 2026-08-11 (chat forensics C1) — shadow-the-primitives watchdog coverage,
 // same pattern as ChatThread.jsx / Schedule.jsx / AdminPanel.jsx. Chat had
@@ -49,7 +51,6 @@ import {
     matchesAudienceFilter, audienceMembersFor, AUDIENCE_AUTO_KEYS, audienceAutoLabel,
 } from '../data/chat';
 import { canPostAnnouncements, canDeleteChat } from '../data/chatPermissions';
-import { markChatNotificationsRead } from '../data/notify';
 import { findLiveDmId } from '../data/chatDm';
 import { consumePendingChatOpen } from '../data/chatDeepLink';
 import { isAdminId } from '../data/staff';
@@ -172,6 +173,9 @@ export default function ChatCenter({
     language = 'en',
     staffName = '',
     staffList = [],
+    // App's "roster loaded from Firestore" flag. Until it's true, staffList is
+    // the built-in default list (former staff included) — never sync from it.
+    rosterReady = false,
     setStaffList,
     isAdmin = false,
     isManager = false,
@@ -330,8 +334,19 @@ export default function ChatCenter({
             orderBy('lastActivityAt', 'desc'),
             limit(100),
         );
-        const unsub = onSnapshot(q, (snap) => {
-            clearTimeout(timeoutId);
+        // 2026-12-09 — the chat list had the same stale-cache hole the
+        // thread had (Myia): the phone's cached copy paints first and clears
+        // the timeout, and on a stale connection the server never answers —
+        // yesterday's order, no unread dots, a new DM missing, and no error.
+        // Track server confirmation; if it doesn't come within 3s (again at
+        // 12s) or after the app returns to the foreground, read the list
+        // straight from the server.
+        let alive = true;
+        let gotFirst = false;
+        let serverConfirmed = false;
+        let serverEmits = 0;
+        let refreshBusy = false;
+        const apply = (snap) => {
             const list = [];
             // 2026-07-27 audit C4 — keep the previous object reference for
             // docs whose data didn't actually change (see chatObjsRef above).
@@ -375,14 +390,55 @@ export default function ChatCenter({
             // fresh (it seeds the next cold open).
             clearTimeout(cacheWriteTimerRef.current);
             cacheWriteTimerRef.current = setTimeout(() => saveChatListCache(staffName, list), 3000);
+        };
+        const unsub = onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
+            if (!alive) return;
+            clearTimeout(timeoutId);
+            const fromServer = !snap.metadata.fromCache;
+            if (fromServer) { serverEmits += 1; serverConfirmed = true; }
+            // Metadata-only emits (cache→server confirm, pending-write acks)
+            // change no chat — skip the rebuild.
+            if (gotFirst && snap.docChanges().length === 0) return;
+            gotFirst = true;
+            apply(snap);
         }, (err) => {
+            if (!alive) return;
             clearTimeout(timeoutId);
             console.warn('chats snapshot failed:', err);
             setChatsError(err?.code || err?.message || 'load-failed');
             setChatsLoading(false);
         });
+        const serverRefresh = async (onlyIfUnconfirmed) => {
+            if (!alive || refreshBusy) return;
+            if (onlyIfUnconfirmed && serverConfirmed) return;
+            refreshBusy = true;
+            const emitsAtStart = serverEmits;
+            try {
+                const snap = await watchdogRead(_fsGetDocsFromServer(q));
+                if (!alive || serverEmits !== emitsAtStart) return;   // the live listener is newer
+                if (onlyIfUnconfirmed && serverConfirmed) return;
+                serverConfirmed = true;
+                clearTimeout(timeoutId);
+                apply(snap);
+            } catch { /* the read watchdog revives a wedged link */ }
+            finally { refreshBusy = false; }
+        };
+        const rescue1 = setTimeout(() => { serverRefresh(true); }, 3000);
+        const rescue2 = setTimeout(() => { serverRefresh(true); }, 12000);
+        let resumeTimer = null;
+        const onResume = (e) => {
+            if ((e?.detail?.hiddenMs || 0) < 5000) return;
+            clearTimeout(resumeTimer);
+            resumeTimer = setTimeout(() => { serverRefresh(false); }, 1500);
+        };
+        window.addEventListener('ddmau:resume', onResume);
         return () => {
+            alive = false;
             clearTimeout(timeoutId);
+            clearTimeout(rescue1);
+            clearTimeout(rescue2);
+            clearTimeout(resumeTimer);
+            window.removeEventListener('ddmau:resume', onResume);
             clearTimeout(cacheWriteTimerRef.current);
             unsub();
         };
@@ -556,7 +612,14 @@ export default function ChatCenter({
     // person out, set the group's auto-add to Off in its settings first.
     // Runs for managers/admins only (their devices are always around) so
     // dozens of staff phones don't race the same writes.
+    // 2026-12-09 chat audit — waits for the REAL roster (rosterReady, App's loaded-from-Firestore flag).
+    // Before it loads, staffList is the built-in default list (former staff
+    // included), and a manager opening straight into Chat could add those
+    // ghost names ("Fuijun Mok", "Miguel Mejia") to FOH/store groups. The
+    // server (syncChatAudiences, on every roster change) is now the main
+    // keeper of these groups; this stays as an add-only backup.
     useEffect(() => {
+        if (!rosterReady) return;
         if (!Array.isArray(staffList) || staffList.length === 0) return;
         const isMgr = isAdmin || /manager|owner/i.test(viewer?.role || '');
         if (!isMgr) return;
@@ -583,7 +646,7 @@ export default function ChatCenter({
             }
         })();
         return () => { cancelled = true; };
-    }, [staffList, isAdmin, viewer]);
+    }, [staffList, isAdmin, viewer, rosterReady]);
 
     // ── (REMOVED 2026-09-02) One-shot purge of auto-created channels ──
     // The May-2026 migration that soft-deleted the system channels lived
@@ -618,15 +681,12 @@ export default function ChatCenter({
     // fire-and-forget (no state to set) and never cancelled. ChatThread
     // additionally clears the open conversation's notifications as it marks
     // the thread read.
-    useEffect(() => {
-        if (!staffName) return;
-        let cancelled = false;
-        markChatNotificationsRead(staffName, { isCancelled: () => cancelled });
-        return () => {
-            cancelled = true;
-            markChatNotificationsRead(staffName);
-        };
-    }, [staffName]);
+    // 2026-12-09 — REMOVED the tab-wide sweep. Opening (or leaving) the Chat
+    // tab cleared EVERY chat badge, even when the list was stale and showed
+    // nothing new — the staffer's only signal that a message was waiting was
+    // gone and they never saw it. Each conversation's notifications now clear
+    // only when that conversation is opened (ChatThread's per-chat sweep), so
+    // the Chat badge counts unread conversations like a phone's Messages app.
 
     // ── UI state ─────────────────────────────────────────────────
     const [activeChatId, setActiveChatId] = useState(null);
@@ -827,9 +887,29 @@ export default function ChatCenter({
         // 6-15s to deliver it). The list's own 15s timeout flips chatsLoading
         // false, so this still always ends.
         if (chatsLoading) return;
+        // 2026-12-09 chat audit — a push tap for a chat the list doesn't have
+        // yet (a brand-new DM, or a stale list) used to give up silently and
+        // leave the person on the list. After 4s, read that one chat straight
+        // from the server; if they're a member, add it so the open goes
+        // through. If they're not (removed), say so instead of doing nothing.
+        const id = pendingOpenChatId;
+        let cancelled = false;
+        const fetchT = setTimeout(async () => {
+            try {
+                const snap = await watchdogRead(_fsGetDocFromServer(doc(db, 'chats', id)));
+                if (cancelled) return;
+                const data = snap.exists() ? snap.data() : null;
+                if (data && !data.deletedAt && Array.isArray(data.members) && data.members.includes(staffName)) {
+                    setLegacyChats(prev => (prev.some(c => c.id === id) ? prev : [...prev, { id, ...data }]));
+                } else {
+                    setPendingOpenChatId(null);
+                    toast(language === 'es' ? 'Ya no estás en ese chat.' : "You're no longer in that chat.");
+                }
+            } catch { /* offline — the 15s give-up below still ends it */ }
+        }, 4000);
         const t = setTimeout(() => setPendingOpenChatId(null), 15000);
-        return () => clearTimeout(t);
-    }, [pendingOpenChatId, chatsLoading]);
+        return () => { cancelled = true; clearTimeout(fetchT); clearTimeout(t); };
+    }, [pendingOpenChatId, chatsLoading, staffName, language]);
 
     // Android hardware-Back inside an open thread → go back to the chat LIST,
     // not all the way to the Home tab. Only claim Back while a thread is open

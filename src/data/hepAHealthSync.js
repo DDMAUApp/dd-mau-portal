@@ -71,6 +71,9 @@ export async function syncHepAFromOnboarding({ hire, byName }) {
             });
         }
         rec.files = files;
+        // 2026-12-09 — a manager approved the card in Onboarding: clear the
+        // "not reviewed" flag the upload-time server copy set.
+        rec.hepA.onboardingCard = { status: 'approved', at: new Date().toISOString(), reviewedBy: byName || '' };
         return rec;
     }, byName);
     return { ok: true, addedDates, files: withUrls.length, readOk: !!extract };

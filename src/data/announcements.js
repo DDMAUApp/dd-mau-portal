@@ -23,7 +23,7 @@
 import { db } from '../firebase';
 import {
     doc, collection, query, orderBy,
-    limit, onSnapshot, serverTimestamp, FieldPath,
+    limit, onSnapshot, serverTimestamp, FieldPath, arrayUnion,
     getDoc as _fsGetDoc, setDoc as _fsSetDoc,
     addDoc as _fsAddDoc, updateDoc as _fsUpdateDoc,
 } from 'firebase/firestore';
@@ -88,12 +88,16 @@ export async function ensureAnnouncementsChannel(staffList, byName) {
     const members = (staffList || []).filter(s => s?.name && s.active !== false).map(s => s.name);
     if (members.length === 0) throw new Error('no staff to announce to');
     const snap = await getDoc(ref);
+    // 2026-12-09 chat audit — ADD names, never replace the list. Each post
+    // used to overwrite members with the poster's local roster, so a poster
+    // whose roster was behind (or still the built-in default list) removed
+    // new hires. Membership is kept complete by the server (syncChatAudiences).
     await setDoc(ref, {
         type: 'channel',
         channelKey: 'announcements',
         name: '📣 Announcements',
         emoji: '📣',
-        members,
+        members: arrayUnion(...members),
         admins: [],
         // Read-mostly: only managers/admins post here (the composer is the
         // only writer; editTier keeps the thread composer manager-gated).

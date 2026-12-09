@@ -197,8 +197,13 @@ export default function ChatPhotoIssueModal({
                 .map(s => s.name);
 
             const escalate = catDef.escalates || urgency === 'emergency' || urgency === 'high';
+            // 2026-12-09 push audit — wait (up to 10s) for the manager alerts
+            // to reach the server before the modal closes. Fire-and-forget
+            // meant a reporter who pocketed the phone right away could leave
+            // the alerts stuck on their phone, so no manager got pinged.
+            const alertSends = [];
             for (const m of managers) {
-                notifyStaff({
+                alertSends.push(notifyStaff({
                     forStaff: m,
                     type: 'photo_issue',
                     title: `${catDef.emoji} ${urgDef.en === 'Emergency' ? '🚨 ' : ''}${tx('Issue reported', 'Problema reportado')}`,
@@ -207,8 +212,12 @@ export default function ChatPhotoIssueModal({
                     link: '/chat',
                     tag: `issue:${ticketId}:${m}`,
                     createdBy: staffName,
-                }).catch(() => {});
+                }).catch(() => {}));
             }
+            await Promise.race([
+                Promise.allSettled(alertSends),
+                new Promise((r) => setTimeout(r, 10000)),
+            ]);
 
             recordAudit({
                 action: 'chat.issue.report',

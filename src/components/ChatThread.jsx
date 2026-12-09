@@ -80,7 +80,7 @@ import { ref as sref, uploadBytesResumable, getDownloadURL, deleteObject } from 
 import { ChatAvatar, chatDisplayName } from './ChatShared';
 // Pure formatters lifted out 2026-05-23 — see chatThreadHelpers.js
 // for the rationale on the incremental ChatThread split.
-import { previewScheduledList, relativeTime, groupByDate, sortPinsForBanner, planNotifSweepDelay, nextNotifSweepStep, LATE_NOTIF_SWEEP_MS, isSameSenderRun, markReadNeeded, planScrollRestore, isNearBottom, mergeServerMessages } from './chatThreadHelpers';
+import { previewScheduledList, relativeTime, groupByDate, sortPinsForBanner, planNotifSweepDelay, nextNotifSweepStep, LATE_NOTIF_SWEEP_MS, isSameSenderRun, markReadNeeded, planScrollRestore, isNearBottom, mergeServerMessages, firstUnreadMessageId, countNewAfter, tsToMillis } from './chatThreadHelpers';
 import { parseMentions, QUICK_REACTIONS, canEditChat, ISSUE_URGENCIES, ISSUE_CATEGORIES, formatChatName, canSeeReceiptsForMessage, getSeenByForMessage, pollTally, isPollOpen, canEditMessage, isMessageEditable, previewShowsMessage, lastMessagePatchFor } from '../data/chat';
 // 2026-05-24 — Andrew: "make all messages in the chat push regardless
 // if they are working or not." Removed the off-shift gate UI entirely.
@@ -98,6 +98,7 @@ import { parseMentions, QUICK_REACTIONS, canEditChat, ISSUE_URGENCIES, ISSUE_CAT
 import { postEightySixToChat } from '../data/eightySixChat';
 import { canPostAnnouncements, canPinMessages, canConvertToTask, canDeleteAnyMessage, canDeleteOwnMessage, canClaimCoverage, canApproveCoverage } from '../data/chatPermissions';
 import { notifyStaff, composeChatNudgeSmsUrl, markChatNotificationsRead } from '../data/notify';
+import { clearDeliveredChatNotifications } from '../messaging';
 // 2026-05-27 — breadcrumb every send so the Sentry timeline shows
 // "user sent a message of type=X to chat=Y" before any error that
 // fires afterward. Single chokepoint at the bottom-of-file
@@ -195,6 +196,21 @@ class ChatThreadErrorBoundary extends Component {
     }
     componentDidCatch(error, info) {
         console.error('ChatThread render crashed:', error, info);
+        // 2026-12-09 chat audit — the thread paints from this phone's saved
+        // copy BEFORE its live listener starts, so one bad saved message
+        // crashed this chat on this phone on every open, even after it was
+        // fixed on the server. Drop the saved copy so the next open loads
+        // fresh, and report the crash (it used to go only to the console).
+        const id = this.props.chatId;
+        if (id) {
+            try { _msgCache.delete(id); } catch { /* ignore */ }
+            try { localStorage.removeItem(msgCacheLsKey(id)); } catch { /* ignore */ }
+        }
+        try {
+            import('../data/logger').then((m) => m.logError({
+                error, feature: 'chat.thread.crash', meta: { chatId: id || null, stack: String(info?.componentStack || '').slice(0, 800) },
+            })).catch(() => {});
+        } catch { /* ignore */ }
     }
     render() {
         if (this.state.hasError) {
@@ -366,6 +382,9 @@ function ChatThreadInner({
     const [loading, setLoading] = useState(() => messages.length === 0);
     const [loadError, setLoadError] = useState(null);
     const [subscriptionGen, setSubscriptionGen] = useState(0);
+    // 2026-12-09 — the live messages effect's server read, for the
+    // "list says there's a newer message than this thread shows" check.
+    const serverRefreshRef = useRef(null);
     // 2026-09-23 chat audit M1 — STATE mirror of serverConfirmedRef (the ref,
     // declared further down, stays the fire-time source of truth). The
     // mark-read effect lists this in its deps so the moment server-confirmed
@@ -488,16 +507,19 @@ function ChatThreadInner({
         const rescueId = setTimeout(() => { serverRefresh(true); }, 3000);
         // A second try in case the first read hit the link mid-revive.
         const rescueId2 = setTimeout(() => { serverRefresh(true); }, 12000);
-        let hiddenAt = 0;
         let resumeId = null;
-        const onThreadVisibility = () => {
-            if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); return; }
-            if (!hiddenAt || Date.now() - hiddenAt < 5000) return;
-            hiddenAt = 0;
+        const onThreadResume = (e) => {
+            if ((e?.detail?.hiddenMs || 0) < 5000) return;
+            // Away long enough for the link to go stale: hold mark-read until
+            // fresh server data is back (a stale screen must not stamp
+            // "read" over messages it isn't showing), then fetch it.
+            serverConfirmedRef.current = false;
+            setServerConfirmed(false);
             clearTimeout(resumeId);
             resumeId = setTimeout(() => { serverRefresh(false); }, 1500);
         };
-        document.addEventListener('visibilitychange', onThreadVisibility);
+        window.addEventListener('ddmau:resume', onThreadResume);
+        serverRefreshRef.current = serverRefresh;
         // 2026-09-23 chat audit M1 — includeMetadataChanges. When this
         // thread's messages are already in the SDK cache, the first emit is
         // fromCache and the server's confirmation is METADATA-ONLY (no doc
@@ -601,7 +623,8 @@ function ChatThreadInner({
             clearTimeout(rescueId);
             clearTimeout(rescueId2);
             clearTimeout(resumeId);
-            document.removeEventListener('visibilitychange', onThreadVisibility);
+            window.removeEventListener('ddmau:resume', onThreadResume);
+            if (serverRefreshRef.current === serverRefresh) serverRefreshRef.current = null;
             unsub();
         };
     }, [chat?.id, messageLimit, subscriptionGen]);
@@ -628,6 +651,32 @@ function ChatThreadInner({
         document.addEventListener('visibilitychange', onVisible);
         return () => document.removeEventListener('visibilitychange', onVisible);
     }, [loadError, retryMessageLoad]);
+
+    // 2026-12-09 — the chat list (a separate listener) knows the newest
+    // message id. If this open thread doesn't have it 5s later, the thread's
+    // own stream went stale while on screen (an iPad left open) — fetch from
+    // the server. Once per newest-message id, so it can't loop.
+    const lastMsgId = chat?.lastMessage?.id || null;
+    const messagesRef = useRef(messages);
+    messagesRef.current = messages;
+    const staleCheckedRef = useRef(null);
+    useEffect(() => {
+        if (!lastMsgId || staleCheckedRef.current === lastMsgId) return undefined;
+        if (messages.some(m => m && m.id === lastMsgId)) return undefined;
+        const t = setTimeout(() => {
+            if (messagesRef.current.some(m => m && m.id === lastMsgId)) return;
+            staleCheckedRef.current = lastMsgId;
+            serverRefreshRef.current?.(false);
+        }, 5000);
+        return () => clearTimeout(t);
+    }, [lastMsgId, messages]);
+
+    // 2026-12-09 — reading a chat clears its banners from the lock screen /
+    // Notification Center (once fresh data is on screen and the app is open).
+    useEffect(() => {
+        if (!chat?.id || !serverConfirmed || !pageVisible) return;
+        clearDeliveredChatNotifications(chat.id);
+    }, [chat?.id, serverConfirmed, pageVisible, lastMsgId]);
 
     // Load-older handler — bumps the limit by another 50. Re-runs the
     // subscription effect above against the new limit, which re-fetches
@@ -797,6 +846,41 @@ function ChatThreadInner({
     const scrollRafRef = useRef(0);
     const [atBottom, setAtBottom] = useState(true);
     useLayoutEffect(() => { atBottomRef.current = atBottom; }, [atBottom]);
+    // 2026-12-09 — "New messages" line + "↓ N new" button (like other staff
+    // chat apps). The read marker is captured ONCE when the thread opens, so
+    // the line stays where the person left off while they read.
+    const [readAtOpenMs] = useState(() => tsToMillis(chat?.lastReadByName?.[staffName]));
+    const firstUnreadId = useMemo(
+        () => firstUnreadMessageId(messages, readAtOpenMs, staffName),
+        [messages, readAtOpenMs, staffName],
+    );
+    const [leftBottomAnchor, setLeftBottomAnchor] = useState(null);
+    useEffect(() => {
+        if (atBottom) { setLeftBottomAnchor(null); return; }
+        setLeftBottomAnchor(prev => prev || (messagesRef.current[messagesRef.current.length - 1]?.id || null));
+    }, [atBottom]);
+    const newBelowCount = useMemo(
+        () => (atBottom ? 0 : countNewAfter(messages, leftBottomAnchor, staffName)),
+        [atBottom, messages, leftBottomAnchor, staffName],
+    );
+    // Lots unread on open → start at the line, not the bottom (a long
+    // backlog skimmed past from the bottom is how messages get missed).
+    // Once per open, only in the first 20s and only if they haven't scrolled.
+    const unreadJumpDoneRef = useRef(false);
+    const openedAtRef = useRef(Date.now());
+    useLayoutEffect(() => {
+        if (unreadJumpDoneRef.current || !firstUnreadId) return;
+        if (Date.now() - openedAtRef.current > 20000 || !atBottomRef.current) { unreadJumpDoneRef.current = true; return; }
+        const el = scrollRef.current;
+        const line = el && el.querySelector('[data-unread-line]');
+        if (!el || !line) return;
+        unreadJumpDoneRef.current = true;
+        const top = line.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        if (top >= 0) return;   // the line is already on screen — stay at the bottom
+        atBottomRef.current = false;
+        setAtBottom(false);
+        el.scrollTop = Math.max(0, el.scrollTop + top - 8);
+    }, [firstUnreadId]);
     useEffect(() => () => { if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current); }, []);
     useLayoutEffect(() => {
         if (!atBottom) return;
@@ -3106,6 +3190,13 @@ function ChatThreadInner({
                         </div>
                         {group.messages.map((msg, i) => {
                             const prev = group.messages[i - 1];
+                            const unreadLine = msg.id === firstUnreadId ? (
+                                <div key={`unread-${msg.id}`} data-unread-line="1" className="flex items-center gap-2 py-2" role="separator">
+                                    <div className="flex-1 h-px bg-red-400/70" />
+                                    <span className="text-[11px] font-black uppercase tracking-wider text-red-500">{tx('New messages', 'Mensajes nuevos')}</span>
+                                    <div className="flex-1 h-px bg-red-400/70" />
+                                </div>
+                            ) : null;
                             // 2026-09-25 chat review #21 — Timestamp OR the
                             // cold-cache {seconds} shape (was toMillis-only,
                             // so a cache paint repeated name + avatar on
@@ -3122,6 +3213,7 @@ function ChatThreadInner({
                                 // re-engages the comparator and limits re-renders
                                 // to the bubbles whose data actually changed.
                                 <div key={msg.id} className="ddmau-msg-cv">
+                                {unreadLine}
                                 <MessageBubble
                                     message={msg}
                                     chat={chat}
@@ -3254,6 +3346,19 @@ function ChatThreadInner({
                     </div>
                 )}
                 </div>
+                {/* 2026-12-09 — "↓ N new" button while scrolled up (sticky,
+                    zero-height so it never changes the list's height). */}
+                {!atBottom && newBelowCount > 0 && (
+                    <div className="sticky bottom-0 h-0 flex justify-center pointer-events-none z-10">
+                        <button
+                            type="button"
+                            onClick={pinToBottom}
+                            className="pointer-events-auto absolute bottom-3 px-3.5 py-1.5 rounded-full bg-dd-green text-white text-xs font-black shadow-lg active:scale-95 transition"
+                        >
+                            ↓ {newBelowCount === 1 ? tx('1 new message', '1 mensaje nuevo') : tx(`${newBelowCount} new messages`, `${newBelowCount} mensajes nuevos`)}
+                        </button>
+                    </div>
+                )}
             </div>
 
             {/* ── Upload progress — live % + cancel (audit M10) ── */}
@@ -3493,7 +3598,7 @@ function ChatThreadInner({
 function ChatThreadOuter(props) {
     const chatId = props?.chat?.id || 'no-chat';
     return (
-        <ChatThreadErrorBoundary key={chatId} onReset={props?.onBack} language={props?.language}>
+        <ChatThreadErrorBoundary key={chatId} chatId={chatId} onReset={props?.onBack} language={props?.language}>
             <ChatThreadInner {...props} />
         </ChatThreadErrorBoundary>
     );
