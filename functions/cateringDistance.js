@@ -52,13 +52,21 @@ async function suggest(key, input) {
         .slice(0, 5);
 }
 
-function makeCateringDistance({ onCall, HttpsError, db }) {
+function makeCateringDistance({ onCall, HttpsError, db, enforceRateLimit = null }) {
     return onCall(
         { region: "us-central1", cors: true, secrets: [GOOGLE_MAPS_KEY], timeoutSeconds: 20, maxInstances: 5 },
         async (req) => {
             const { action, address, store } = req.data || {};
             const text = String(address || "").trim().slice(0, 200);
             if (text.length < 5) throw new HttpsError("invalid-argument", "address too short");
+            // 2026-12-09 lockdown — paid Google calls, open to anyone with the
+            // public apiKey: per-IP + global daily ceilings (address typing is
+            // debounced client-side; a real order is a handful of calls).
+            if (enforceRateLimit) {
+                const ip = req.rawRequest?.ip || req.rawRequest?.headers?.["x-forwarded-for"]?.split(",")[0] || "unknown";
+                await enforceRateLimit({ ip, namespace: "cateringDistance", limit: 120, windowMs: 10 * 60_000 });
+                await enforceRateLimit({ ip: "catering-global-day", namespace: "cateringDistanceDay", limit: 1500, windowMs: 24 * 60 * 60_000 });
+            }
             const key = GOOGLE_MAPS_KEY.value();
             try {
                 if (action === "suggest") return { suggestions: await suggest(key, text) };

@@ -115,6 +115,7 @@ try {
 const smsHelpers = require("./sms");
 const { chatPushGrouping } = require("./pushGrouping");
 const chatAudience = require("./chatAudience");
+const { safePushLink, clampText } = require("./pushSafety");
 const {
     renderSmsTemplate,
     INBOUND_REPLIES,
@@ -650,8 +651,10 @@ exports.dispatchNotification = onDocumentCreated(
         // motivated data-only is still respected — the web SW reads
         // from `data` and the native layers read from the platform-
         // specific blocks below, so we never double-render on web.
-        const pushTitle = notif.title || "DD Mau";
-        const pushBody = notif.body || "";
+        // 2026-12-09 lockdown — clamp title/body, in-app links only (pushSafety.js).
+        const pushTitle = clampText(notif.title, 120, "DD Mau");
+        const pushBody = clampText(notif.body, 600);
+        const pushLink = safePushLink(notif.link);
 
         // 2026-06-02 — Compute the badge count for the iPhone home-
         // screen icon. We count all CURRENTLY UNREAD notifications
@@ -717,7 +720,7 @@ exports.dispatchNotification = onDocumentCreated(
                 // every tap fell back to "tab:chat:{id}" and a SECOND push
                 // for the same chat in a session was ignored as a duplicate.
                 notifId: String(snap.id),
-                link: notif.link || "/",
+                link: pushLink,
             },
             android: {
                 priority: "high",
@@ -775,7 +778,7 @@ exports.dispatchNotification = onDocumentCreated(
             },
             webpush: {
                 headers: { Urgency: "high" },
-                fcmOptions: { link: notif.link || "/" },
+                fcmOptions: { link: pushLink },
             },
         };
 
@@ -845,7 +848,7 @@ exports.dispatchNotification = onDocumentCreated(
                                     // same app session did nothing. Old clients ignore both.
                                     ...(notif.chatId ? { chatId: String(notif.chatId) } : {}),
                                     notifId: String(snap.id),
-                                    link: notif.link || "/",
+                                    link: pushLink,
                                 },
                             },
                             {
@@ -969,6 +972,7 @@ exports.dispatchNotification = onDocumentCreated(
 //   • Relay inbound SMS into the chat UI — inbound is STOP/START/HELP
 //     compliance only
 //   • Put PII (SSN, payroll, medical) into the body — SMS isn't private
+const SMS_HARD_OFF = true;
 exports.dispatchSms = onDocumentCreated(
     {
         document: "notifications/{id}",
@@ -982,6 +986,12 @@ exports.dispatchSms = onDocumentCreated(
     async (event) => {
         const snap = event.data;
         if (!snap) return;
+        // 2026-12-09 lockdown — SERVER-SIDE SMS KILL SWITCH. Staff SMS has
+        // been off on purpose since the A2P rejection (memory: SMS program),
+        // but the only off-switch was config/sms, which anyone could flip.
+        // Texting now needs a code change + deploy: set SMS_HARD_OFF=false.
+        // (Inbound STOP/START/APPLY replies are twilioInbound — unaffected.)
+        if (SMS_HARD_OFF) return;
         const notif = snap.data();
         const notificationId = event.params.id;
 
@@ -4559,7 +4569,7 @@ exports.aiExtractMenu = onCall(
 // aiExtractMenu. Cost: ~$0.003 per card — pennies.
 // Catering delivery miles + address suggestions (Google). See cateringDistance.js.
 const { makeCateringDistance } = require("./cateringDistance");
-exports.cateringDistance = makeCateringDistance({ onCall, HttpsError, db });
+exports.cateringDistance = makeCateringDistance({ onCall, HttpsError, db, enforceRateLimit });
 
 // ── 2026-12-09 — Hep A card: onboarding → Health Dept on UPLOAD ──
 // Andrew: cards uploaded in onboarding weren't showing on the Health tab
@@ -4908,6 +4918,14 @@ exports.processHealthImportJob = onDocumentCreated(
                 limit: 200,
                 windowMs: 5 * 60_000,
             });
+            // 2026-12-09 lockdown — daily ceiling (the whole 2026 card import
+            // was ~500 pages; bulk imports are rare and can span two days).
+            await enforceRateLimit({
+                ip: "health-import-global-day",
+                namespace: "processHealthImportJobDay",
+                limit: 600,
+                windowMs: 24 * 60 * 60_000,
+            });
             const result = await runHealthDocExtraction(d.imageUrls);
             // update() (not set/merge): if the client already timed out and
             // DELETED its job doc, a merge would resurrect it without
@@ -5218,6 +5236,14 @@ exports.processRecipeImportJob = onDocumentCreated(
                 namespace: "processRecipeImportJob",
                 limit: 60,
                 windowMs: 5 * 60_000,
+            });
+            // 2026-12-09 lockdown — daily ceiling too, so a slow drip can't run
+            // up the Sonnet bill all day (a whole recipe book is ~7 jobs).
+            await enforceRateLimit({
+                ip: "recipe-import-global-day",
+                namespace: "processRecipeImportJobDay",
+                limit: 200,
+                windowMs: 24 * 60 * 60_000,
             });
             const result = await runRecipeImport(d);
             await snap.ref.update(
@@ -5863,6 +5889,26 @@ exports.onCriticalError = onDocumentCreated(
             logger.warn(`onCriticalError: cooldown stamp failed for sig=${sig}:`, e?.message || e);
             captureWithContext(e, { fn: "onCriticalError", tags: { phase: "cooldown" } });
         }
+        // 2026-12-09 lockdown — GLOBAL ceiling on owner pings / agent wakes.
+        // error_logs is writable with the public apiKey, and the per-signature
+        // cooldown is beaten by varying the message — so cap all signatures
+        // together at 4 per hour. Fails CLOSED (no ping) if the counter breaks.
+        if (shouldPush) {
+            try {
+                const globalRef = db.doc("system/error_alert_global");
+                const hour = Math.floor(Date.now() / 3600000);
+                await db.runTransaction(async (txn) => {
+                    const cur = await txn.get(globalRef);
+                    const g = cur.exists ? cur.data() || {} : {};
+                    const count = g.hour === hour ? (g.count || 0) : 0;
+                    if (count >= 4) { shouldPush = false; return; }
+                    txn.set(globalRef, { hour, count: count + 1 }, { merge: true });
+                });
+            } catch (e) {
+                shouldPush = false;
+                logger.warn("onCriticalError: global cap check failed (skipping ping):", e?.message || e);
+            }
+        }
         // Live-debugging ping (2026-06-24): a genuinely-new frontend code bug
         // pings Andrew instantly via the Debug Agent chat thread + push.
         if (shouldPush) {
@@ -5886,6 +5932,7 @@ exports.onCriticalError = onDocumentCreated(
 // senderName is NOT proof of who wrote a message (open chat, no auth), so a wake
 // only ever starts an agent that can't ship; the daily cap limits what forged
 // messages can spend. The manual "Run workflow" button is not capped.
+const DEBUG_AGENT_CHAT_WAKE = false;
 exports.wakeAgentOnChatCommand = onDocumentCreated(
     { document: "chats/debug_agent/messages/{id}", region: "us-central1", secrets: [GH_DISPATCH_TOKEN] },
     async (event) => {
@@ -5894,6 +5941,15 @@ exports.wakeAgentOnChatCommand = onDocumentCreated(
         const data = snap.data() || {};
         // Only Andrew's thread wakes it; never wake on the agent's own replies.
         if (data.senderName !== "Andrew Shih") return;
+        // 2026-12-09 lockdown — PAUSED. senderName is just a field anyone with
+        // the public apiKey can write, so a fake "Andrew Shih" message could
+        // wake an agent that has shell access + API keys. Re-enable only once
+        // the sender is a verified signed-in owner (Phase 2 sign-in).
+        // Scheduled + manual (workflow_dispatch) agent runs are unaffected.
+        if (!DEBUG_AGENT_CHAT_WAKE) {
+            logger.info("wakeAgentOnChatCommand: chat wake paused (lockdown)");
+            return;
+        }
         // Debounce: collapse a rapid burst of messages into a single wake.
         const debounceRef = db.doc("system/debug_agent_wake_debounce");
         const MAX_WAKES_PER_DAY = 8;
