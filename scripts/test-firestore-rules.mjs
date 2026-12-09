@@ -504,6 +504,15 @@ await allow('device_seen: and rewritten the same day', () => setDoc(doc(db, 'dev
 await deny('device_seen: nobody can list', () => getDocs(collection(db, 'device_seen')));
 await deny('recruiting_leads: app can\'t read', () => getDocs(collection(db, 'recruiting_leads')));
 await deny('recruiting_leads: app can\'t write', () => addDoc(collection(db, 'recruiting_leads'), { phone: 'x' }));
+await deny('staff_auth: app can\'t read', () => getDocs(collection(db, 'staff_auth')));
+await deny('staff_auth: app can\'t get', () => getDoc(doc(db, 'staff_auth', '7')));
+await deny('staff_auth: app can\'t write', () => setDoc(doc(db, 'staff_auth', '7'), { x: 1 }));
+await deny('auth_fails: app can\'t read', () => getDocs(collection(db, 'auth_fails')));
+await deny('auth_fails: app can\'t get', () => getDoc(doc(db, 'auth_fails', '7')));
+await deny('auth_fails: app can\'t write', () => setDoc(doc(db, 'auth_fails', '7'), { x: 1 }));
+await deny('auth_events: app can\'t read', () => getDocs(collection(db, 'auth_events')));
+await deny('auth_events: app can\'t get', () => getDoc(doc(db, 'auth_events', '7')));
+await deny('auth_events: app can\'t write', () => setDoc(doc(db, 'auth_events', '7'), { x: 1 }));
 
 // ── Summary ───────────────────────────────────────────────────────────
 console.log(`\n${pass} passed, ${fail} failed`);

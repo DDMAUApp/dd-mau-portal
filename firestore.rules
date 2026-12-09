@@ -124,6 +124,9 @@ service cloud.firestore {
         'onboarding_signature_events',
         'device_seen',
         'recruiting_leads',
+        'staff_auth',
+        'auth_fails',
+        'auth_events',
         'print_jobs',
         'rate_limits',
         'recipe_audits',
@@ -437,6 +440,18 @@ service cloud.firestore {
     }
     match /recruiting_leads/{id} {
       allow read, write: if false;   // Cloud Functions only (twilioInbound)
+    }
+
+    // Staff sign-in (2026-12-09, functions/staffAuth.js): login records,
+    // PIN-fail counters and sign-in audit. Cloud Functions only.
+    match /staff_auth/{id} {
+      allow read, write: if false;
+    }
+    match /auth_fails/{id} {
+      allow read, write: if false;
+    }
+    match /auth_events/{id} {
+      allow read, write: if false;
     }
 
     // Inventory change audit log — one doc per +/- count change. Two

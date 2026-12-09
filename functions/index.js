@@ -6996,3 +6996,13 @@ exports.pruneNotifications = onSchedule(
         }
     },
 );
+
+// Staff sign-in, Phase 2 (2026-12-09). See staffAuth.js. Server-only until the
+// app starts calling it — staff see nothing new from this deploy alone.
+const { makeStaffAuth } = require("./staffAuth");
+const _staffAuth = makeStaffAuth({
+    onCall, HttpsError, db, FieldValue, logger,
+    admin: { auth: () => require("firebase-admin/auth").getAuth() },
+});
+exports.pinSignIn = _staffAuth.pinSignIn;
+exports.createStaffLogin = _staffAuth.createStaffLogin;
