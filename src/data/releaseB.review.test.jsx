@@ -66,7 +66,7 @@ vi.mock('../components/CartPlanView', () => ({ default: () => null }));
 import * as fsMock from 'firebase/firestore';
 import Operations from '../components/Operations';
 import { INVENTORY_CATEGORIES } from './inventory';
-import { DEFAULT_STAFF } from './staff';
+import { FAKE_STAFF as DEFAULT_STAFF } from '../test/fakeStaff';
 import { effectiveStaffRecord, listWithEffectiveRecord, readLastKnownAccess, saveLastKnownAccess } from './lastKnownAccess';
 import { planHoldsOnOpen, settleIncHolds } from './inventoryReconcile';
 import { PLACE_TTL_MS, readInventoryPlace, saveInventoryPlace, __resetPlaceMemoryForTests } from './placeMemory';

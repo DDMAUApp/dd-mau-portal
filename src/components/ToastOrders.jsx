@@ -561,8 +561,8 @@ export default function ToastOrders({ language, staffName = '', storeLocation })
         // so the printout showed the text "<br>" instead of a line
         // break. Escape each line separately, join with a real <br>.
         const locAddrHtml = (location === "webster"
-            ? ["8148 Big Bend Blvd", "Webster Groves, MO 63119", "(314) 968-3275"]
-            : ["11982 Dorsett Rd", "Maryland Heights, MO 63034", "(314) 942-2300"]
+            ? ["8169 Big Bend Blvd", "Webster Groves, MO 63119", "(314) 968-3275"]
+            : ["11982 Dorsett Rd", "Maryland Heights, MO 63043", "(314) 942-2300"]
         ).map(esc).join("<br>");
 
         const timeStr = fmtIso(ord.createdDate, "en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });

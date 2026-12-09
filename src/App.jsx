@@ -464,42 +464,8 @@ function TabLoading({ language }) {
 // anywhere, so the /version.json poll every 2 min was pure waste. Update
 // handling lives in pwa.js + the forceRefresh broadcast + Capgo autoUpdate.)
 
-// One-time migration: copy old non-suffixed docs/collections to _webster if they exist
-async function runMigrations() {
-    try {
-        const docMigrations = [
-            { from: "ops/checklists2", to: "ops/checklists2_webster" },
-            { from: "ops/inventory", to: "ops/inventory_webster" }
-        ];
-        for (const m of docMigrations) {
-            const [fromCol, fromDoc] = m.from.split('/');
-            const [toCol, toDoc] = m.to.split('/');
-            const newDocSnap = await getDoc(doc(db, toCol, toDoc));
-            if (!newDocSnap.exists()) {
-                const oldDocSnap = await getDoc(doc(db, fromCol, fromDoc));
-                if (oldDocSnap.exists()) {
-                    await setDoc(doc(db, toCol, toDoc), oldDocSnap.data());
-                }
-            }
-        }
-        const collMigrations = [
-            { from: "checklistHistory", to: "checklistHistory_webster" },
-            { from: "inventoryHistory", to: "inventoryHistory_webster" }
-        ];
-        for (const m of collMigrations) {
-            const newSnap = await getDocs(query(collection(db, m.to), limit(1)));
-            if (newSnap.empty) {
-                const oldSnap = await getDocs(collection(db, m.from));
-                if (!oldSnap.empty) {
-                    const batch = writeBatch(db);
-                    oldSnap.forEach(d => batch.set(doc(db, m.to, d.id), d.data()));
-                    await batch.commit();
-                }
-            }
-        }
-    } catch (err) { console.error("Migration error:", err); }
-}
-let migrationRan = false;
+// (One-time *_webster migration removed 2026-12-09 — the May-2026 copy of
+// the old un-suffixed docs finished long ago; it only re-read dead paths.)
 
 // Session persistence — pulls down/refreshing the page should keep the user
 // signed in on the same tab instead of bouncing them to the staff picker.
@@ -1396,24 +1362,6 @@ export default function App() {
     // scope above) — NOT here. 2026-07-27: the hook's setPullDistance fires
     // per touchmove frame, so hosting it in App re-rendered the whole app
     // per pixel of pull; only the indicator consumes its return values.
-    // Run migrations once PER DEVICE, not once per launch. The May-2026
-    // webster-suffix migration completed long ago, but the module-level
-    // `migrationRan` flag reset on every cold start — so EVERY launch
-    // fired 2 getDoc + up to 2 getDocs server round-trips during the
-    // exact window where the login-critical /config/staff read is
-    // racing to make the PIN pad usable (2026-07-09 startup audit, W1).
-    // A localStorage done-flag makes it truly one-time; clearing site
-    // data simply re-runs a cheap idempotent check.
-    useEffect(() => {
-        if (migrationRan) return;
-        migrationRan = true;
-        try {
-            if (localStorage.getItem('ddmau:migrations:webster-suffix') === 'done') return;
-        } catch {}
-        runMigrations().finally(() => {
-            try { localStorage.setItem('ddmau:migrations:webster-suffix', 'done'); } catch {}
-        });
-    }, []);
     // Pre-warm the most-likely-next chunks once the user signs in. Schedule,
     // Operations, Recipes etc. are lazy-loaded, which means tapping them
     // fires a network request mid-tap. We can fetch those chunks in the

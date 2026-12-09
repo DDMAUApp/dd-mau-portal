@@ -2441,6 +2441,9 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                     name,
                     record: rest,
                     preferredPin: rec.pin,
+                    // Keep their original staff id when it's still free
+                    // (pickStaffId) — history keyed by id stays theirs.
+                    preferredId: entry.staffId ?? _oldId ?? null,
                     restoreArchiveId: entry.id,
                     restoredBy: staffName,
                 });
@@ -2454,9 +2457,13 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                     return;
                 }
                 toast(res.pinChanged
-                    ? (language === 'es'
-                        ? `${name} restaurado — PIN nuevo: ${res.pin} (el anterior estaba en uso)`
-                        : `${name} restored — new PIN: ${res.pin} (their old one was taken)`)
+                    ? (rec.pin
+                        ? (language === 'es'
+                            ? `${name} restaurado — PIN nuevo: ${res.pin} (el anterior estaba en uso)`
+                            : `${name} restored — new PIN: ${res.pin} (their old one was taken)`)
+                        : (language === 'es'
+                            ? `${name} restaurado — PIN nuevo: ${res.pin}`
+                            : `${name} restored — new PIN: ${res.pin}`))
                     : (language === 'es' ? `${name} restaurado (mismo PIN).` : `${name} restored (same PIN).`),
                     { kind: 'success' });
                 showSaved();

@@ -34,7 +34,8 @@ vi.mock('./components/Schedule', () => ({ default: () => <div data-testid="sched
 vi.mock('./data/aiSearch', () => ({ useAiSearch: () => ({ loading: false, matchingIds: null, error: null }) }));
 
 import App from './App';
-import { DEFAULT_STAFF, isAdminId } from './data/staff';
+import { isAdminId } from './data/staff';
+import { FAKE_STAFF as DEFAULT_STAFF } from './test/fakeStaff';
 import { saveLastKnownAccess } from './data/lastKnownAccess';
 
 vi.setConfig({ testTimeout: 30000 });

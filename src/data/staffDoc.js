@@ -192,6 +192,24 @@ export function assignPin(list, preferred) {
     return { pin, changed: true };
 }
 
+// Pick the id for a new / restored staff record (2026-12-09).
+// Ids are never handed out twice: the next id is above BOTH the current
+// roster and the all-time high-water mark kept in config/staff_meta, so a
+// removed person's id is never reused (the old "max+1 of the current
+// roster" gave a new hire the id of whoever held the top id and was then
+// deleted — harmless while names were the join key, data corruption once
+// staffId is). A restore keeps the person's ORIGINAL id when nobody on the
+// roster holds it now.
+export function pickStaffId(list, highWater, preferredId = null) {
+    const ids = new Set(list.map(s => Number(s?.id)).filter(n => Number.isFinite(n)));
+    const pref = Number(preferredId);
+    if (preferredId != null && Number.isInteger(pref) && pref > 0 && !ids.has(pref)) {
+        return pref;
+    }
+    const rosterMax = Math.max(0, ...ids);
+    return Math.max(rosterMax, Number(highWater) || 0) + 1;
+}
+
 // Append ONE new staff record, race-safely. Used by the Onboarding
 // "Add to Staff" button, admin Add Staff, and archive Restore.
 //   name            required, must be unique (case-insensitive)
@@ -202,7 +220,7 @@ export function assignPin(list, preferred) {
 //                   is marked restored IN THE SAME transaction
 // Returns { ok:true, id, pin, pinChanged } or { ok:false, error }
 // where error is 'no_name' | 'name_exists' | 'no_doc' | ...
-export async function appendStaffRecord({ name, record = {}, preferredPin = null, restoreArchiveId = null, restoredBy = null }) {
+export async function appendStaffRecord({ name, record = {}, preferredPin = null, preferredId = null, restoreArchiveId = null, restoredBy = null }) {
     const trimmed = String(name || '').trim();
     if (!trimmed) return { ok: false, error: 'no_name' };
     try {
@@ -211,16 +229,20 @@ export async function appendStaffRecord({ name, record = {}, preferredPin = null
         let assigned = null;
         await watchdogTransaction(runTransaction(db, async (tx) => {
             const ref = doc(db, 'config', 'staff');
+            const metaRef = doc(db, 'config', 'staff_meta');
             const snap = await tx.get(ref);
+            const metaSnap = await tx.get(metaRef);
             if (!snap.exists()) throw rosterError('no_doc');
             const data = snap.data() || {};
             const list = data.list || [];
             if (list.some(s => String(s?.name || '').trim().toLowerCase() === trimmed.toLowerCase())) {
                 throw rosterError('name_exists', trimmed);
             }
-            const maxId = list.reduce((m, s) => Math.max(m, Number(s?.id) || 0), 0);
+            const highWater = metaSnap.exists() ? Number(metaSnap.data()?.idHighWater) || 0 : 0;
+            const newId = pickStaffId(list, highWater, preferredId);
             const { pin, changed: pinChanged } = assignPin(list, preferredPin);
-            assigned = { id: maxId + 1, pin, pinChanged };
+            assigned = { id: newId, pin, pinChanged };
+            tx.set(metaRef, { idHighWater: Math.max(highWater, newId) }, { merge: true });
             const applied = applyRosterMutation(data, (l) => [
                 ...l,
                 { ...record, name: trimmed, id: assigned.id, pin },
@@ -262,6 +284,11 @@ export async function removeStaffRecord({ id, byName }) {
             // JSON round-trip strips `undefined` values, which Firestore
             // rejects (same as staffArchive.js).
             const record = JSON.parse(JSON.stringify(person));
+            // 2026-12-09 lockdown — the archive is readable with the public
+            // apiKey, so it must not keep a login PIN or push tokens. A
+            // restored person gets a fresh PIN (shown to the admin).
+            delete record.pin;
+            delete record.fcmTokens;
             const archiveRef = doc(collection(db, 'staff_archive'));
             tx.set(archiveRef, {
                 name: person.name,
