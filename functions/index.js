@@ -7023,3 +7023,9 @@ const _staffAuth = makeStaffAuth({
 // exports.pinSignIn = _staffAuth.pinSignIn;
 // exports.createStaffLogin = _staffAuth.createStaffLogin;
 void _staffAuth;
+
+// Private PIN copy (sign-in step 1, stage A — 2026-12-09). See staffPins.js.
+// Mirrors config/staff PINs into staff_secure/pins (no app access) so the
+// server sign-in never trusts the public list. Changes nothing in the app.
+const { makeMirrorStaffPins } = require("./staffPins");
+exports.mirrorStaffPins = makeMirrorStaffPins({ onDocumentWritten, db, FieldValue, logger });

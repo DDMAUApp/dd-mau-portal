@@ -14,6 +14,7 @@
 // staff_auth/* and auth_fails/* are server-only (rules deny all client access).
 
 const crypto = require("crypto");
+const { withPrivatePins, PINS_DOC } = require("./staffPins");
 
 const TENANT = "ddmau";
 const OWNER_IDS = [40, 41];
@@ -90,9 +91,12 @@ function clientIp(request) {
 function makeStaffAuth({ onCall, HttpsError, db, admin, FieldValue, logger }) {
     const auth = admin.auth();
 
+    // Roster with PINs from the PRIVATE copy (staff_secure/pins, staffPins.js),
+    // never trusting the public list's PINs once the private copy has them.
     async function loadRoster() {
-        const snap = await db.doc("config/staff").get();
-        return ((snap.data() || {}).list) || [];
+        const [snap, pinsSnap] = await Promise.all([db.doc("config/staff").get(), db.doc(PINS_DOC).get()]);
+        const list = ((snap.data() || {}).list) || [];
+        return withPrivatePins(list, pinsSnap.exists ? (pinsSnap.data() || {}).pins : {});
     }
 
     // Make sure the staff member's Auth user exists and carries current claims.

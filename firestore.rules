@@ -127,6 +127,7 @@ service cloud.firestore {
         'staff_auth',
         'auth_fails',
         'auth_events',
+        'staff_secure',
         'print_jobs',
         'rate_limits',
         'recipe_audits',
@@ -451,6 +452,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
     match /auth_events/{id} {
+      allow read, write: if false;
+    }
+    // Private PIN copy (functions/staffPins.js). Cloud Functions only — the
+    // whole point is that the app can never read it.
+    match /staff_secure/{id} {
       allow read, write: if false;
     }
 
