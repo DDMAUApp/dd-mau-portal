@@ -2,8 +2,8 @@
 //
 // Andrew 2026-11-05: it opens on the current time, and pulling it from left to
 // right brings the time back, so a pan stickered late during a rush gets the time
-// it really came out. Up to an hour back (owner's call, over the old 10-minute
-// limit); the far-left stop is "Over 1 hr", which means toss.
+// it really came out. Up to RICE_MAX_LATE_MINUTES back (owner's call: 10 min →
+// 1 hour → 3 hours); the far-left stop is "Over N hr", which means toss.
 //
 // The value is minutes ago (0 = now), so the deadlines are worked out from the
 // clock at the moment of the tap. Only a person's gesture reports a change.
@@ -11,6 +11,21 @@ import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 export const RICE_TOO_LATE = 'over';
 const ITEM_W = 92;
+// 1-minute steps for the first hour, then 5-minute steps (2026-12-10: the
+// wheel goes back up to 3 hours — one-minute steps would be a very long pull).
+const FINE_MINUTES = 60;
+const COARSE_STEP = 5;
+export function riceWheelValues(maxMinutes) {
+    const coarse = [];
+    for (let m = maxMinutes; m > FINE_MINUTES; m -= COARSE_STEP) coarse.push(m);
+    const fine = Array.from({ length: Math.min(maxMinutes, FINE_MINUTES) + 1 }, (_, i) => Math.min(maxMinutes, FINE_MINUTES) - i);
+    return [RICE_TOO_LATE, ...coarse, ...fine];
+}
+const agoText = (v, tx) => {
+    if (v < 60) return tx(`${v} min ago`, `hace ${v} min`);
+    const h = Math.floor(v / 60), m = v % 60;
+    return m ? tx(`${h} h ${m} min ago`, `hace ${h} h ${m} min`) : tx(`${h} h ago`, `hace ${h} h`);
+};
 
 const clock = (d) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
@@ -32,10 +47,12 @@ const Item = memo(function Item({ value, label, sub, centered, late, onTap }) {
 });
 
 export default function RiceTimeWheel({ value, onChange, now, maxMinutes = 60, resetKey = 0, tx }) {
-    // Left to right: "Over 1 hr", then the oldest time, ..., Now at the far right.
+    // Left to right: "Over N hr", then the oldest time, ..., Now at the far right.
     const values = useRef(null);
-    if (!values.current || values.current.length !== maxMinutes + 2) {
-        values.current = [RICE_TOO_LATE, ...Array.from({ length: maxMinutes + 1 }, (_, i) => maxMinutes - i)];
+    const builtFor = useRef(null);
+    if (!values.current || builtFor.current !== maxMinutes) {
+        values.current = riceWheelValues(maxMinutes);
+        builtFor.current = maxMinutes;
     }
     const listRef = useRef(null);
     const gesture = useRef(false);
@@ -130,9 +147,12 @@ export default function RiceTimeWheel({ value, onChange, now, maxMinutes = 60, r
     const dragMoved = useRef(false);
 
     const labelFor = (v) => {
-        if (v === RICE_TOO_LATE) return [tx('Over 1 hr', 'Más de 1 h'), tx('toss', 'tirar')];
+        if (v === RICE_TOO_LATE) {
+            const h = Math.round(maxMinutes / 60);
+            return [tx(`Over ${h} hr`, `Más de ${h} h`), tx('toss', 'tirar')];
+        }
         const at = new Date(now.getTime() - v * 60000);
-        return [clock(at), v === 0 ? tx('Now', 'Ahora') : tx(`${v} min ago`, `hace ${v} min`)];
+        return [clock(at), v === 0 ? tx('Now', 'Ahora') : agoText(v, tx)];
     };
     const [bigLabel, bigSub] = labelFor(center);
 

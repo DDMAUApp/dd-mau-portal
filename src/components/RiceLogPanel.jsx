@@ -100,7 +100,10 @@ export default function RiceLogPanel({
         setOpenRows([]);
         return subscribeOpenRice(loc, (r) => setOpenRows(r), () => {});
     }, [loc]);
-    const older = useMemo(() => riceOlderOpen(openRows, now), [openRows, now]);
+    // Today's only (Andrew 2026-12-10); earlier days stay in the Rice Log tab.
+    const olderAll = useMemo(() => riceOlderOpen(openRows, now), [openRows, now]);
+    const older = useMemo(() => olderAll.filter((r) => r.cookDay === todayS), [olderAll, todayS]);
+    const earlierDays = olderAll.length - older.length;
 
     const staffRecord = useMemo(() => (staffList || []).find((s) => s.name === staffName) || null, [staffList, staffName]);
     const isLead = isShiftLeadOrAbove(staffRecord);
@@ -299,12 +302,17 @@ export default function RiceLogPanel({
                                         onDismiss={() => setLastResult(null)} />
                                 )}
 
+                                {earlierDays > 0 && (
+                                    <button type="button" onClick={() => setView('log')} className="block text-xs font-bold text-amber-900 underline min-h-[32px]">
+                                        {tx(`${earlierDays} still open from earlier days, see the Rice Log`, `${earlierDays} siguen abiertos de días anteriores, ver el registro`)}
+                                    </button>
+                                )}
                                 <div className={sideBySide ? 'space-y-3 md:space-y-0 md:grid md:grid-cols-2 md:gap-3 md:items-start' : ''}>
                                 {older.length > 0 && (
-                                    <section className="space-y-2" aria-label={tx('Older batches', 'Lotes anteriores')}>
+                                    <section className="space-y-1.5" aria-label={tx('Older batches', 'Lotes anteriores')}>
                                         <h3 className="text-sm font-black text-dd-text">{tx('Older batches: all pans gone?', 'Lotes anteriores: ¿ya no hay bandejas?')}</h3>
                                         {older.slice(0, OLDER_LINE_MAX).map((r) => (
-                                            <RiceBatchRow key={r.id} row={r} dayRows={[r]} compact showDay={r.cookDay !== todayS}
+                                            <RiceBatchRow key={r.id} row={r} dayRows={[r]} compact oneLine
                                                 now={now} tx={tx} isEs={isEs} isLead={isLead} staffName={staffName} actions={actions} />
                                         ))}
                                         {older.length > OLDER_LINE_MAX && (
@@ -347,7 +355,7 @@ export default function RiceLogPanel({
                                         <>
                                             <div className="rounded-lg bg-red-600 text-white p-3 space-y-2">
                                                 <div className="text-2xl font-black">{tx('Unmarked too long. Toss it.', 'Sin marcar mucho tiempo. Tíralo.')}</div>
-                                                <div className="text-sm font-bold">{tx('More than an hour with no mark gets no sticker.', 'Más de una hora sin marcar no lleva etiqueta.')}</div>
+                                                <div className="text-sm font-bold">{tx(`More than ${Math.round(RICE_MAX_LATE_MINUTES / 60)} hours with no mark gets no sticker.`, `Más de ${Math.round(RICE_MAX_LATE_MINUTES / 60)} horas sin marcar no lleva etiqueta.`)}</div>
                                                 <button type="button" onClick={() => handleToss('no_sticker')} disabled={!todayReady}
                                                     className="w-full min-h-[52px] rounded-lg bg-white text-red-700 text-lg font-black active:scale-[0.99] disabled:opacity-40">
                                                     {tx('Toss it', 'Tíralo')}

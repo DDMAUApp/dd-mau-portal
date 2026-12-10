@@ -91,6 +91,11 @@ const open = async (rows, { staff = 'Cook Carla', props = {}, meta } = {}) => {
     return utils;
 };
 const row = (n) => screen.getByTestId(`rice-row-${n}`);
+// Earlier days' open batches fold into one toggle, and each opens as one line.
+const earlierToggle = () => screen.getByRole('button', { name: /^\d+ (still open from earlier days|siguen abiertos de días anteriores)$/ });
+const showEarlier = () => fireEvent.click(earlierToggle());
+const expand = (n, es = false) => fireEvent.click(screen.getByRole('button', { name: es ? `Lote ${n}, abrir` : `Batch ${n}, open` }));
+const openEarlier = (n, es) => { showEarlier(); expand(n, es); };
 
 beforeEach(() => {
     listeners.length = 0;
@@ -288,23 +293,52 @@ describe('connection line', () => {
 describe('open batches from earlier days', () => {
     const yesterday = today({ id: 'y', batchNo: 7, cookDay: '2026-11-01', madeAt: iso(18, 0, 1), cookedAt: iso(18, 0, 1), tossByAt: iso(22, 0, 1), wokByAt: iso(21, 45, 1) });
 
-    it('sit at the top, labeled, with the three late answers', async () => {
+    it('sit at the top behind one toggle, then one line each, labeled, with the three late answers', async () => {
         await open([yesterday, today({ id: 'b', batchNo: 1 })]);
+        const toggle = earlierToggle();
+        expect(toggle).toHaveTextContent('1 still open from earlier days');
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(within(screen.getByRole('region', { name: 'Still open from earlier days' })).getByRole('button', { name: /still open/ })).toBe(toggle);
+        expect(toggle.compareDocumentPosition(row(1)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.queryByTestId('rice-row-7')).toBe(null);
+        showEarlier();
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        expect(row(7)).toHaveAccessibleName('Batch 7, open');
+        expect(screen.queryByText('I saw it gone in time')).toBe(null);
+        expand(7);
         const r = within(row(7));
         expect(r.getByText('Still open from SUN 11/01')).toBeInTheDocument();
         expect(r.getByText('I saw it gone in time')).toBeInTheDocument();
-        expect(screen.getByText('Still open from earlier days')).toBeInTheDocument();
+        showEarlier();
+        expect(screen.queryByTestId('rice-row-7')).toBe(null);
+    });
+
+    it('a one-line row shows time, pans, route and toss time, and Show less folds it back', async () => {
+        await open([yesterday, today({ id: 'b', batchNo: 1 })]);
+        showEarlier();
+        const line = row(7);
+        expect(line.tagName).toBe('BUTTON');
+        expect(line).toHaveTextContent('6:00 PM · 2 pans · For Today · Toss by 10:00 PM');
+        expect(line).toHaveTextContent('⚠ Check');
+        expand(7);
+        expect(row(7).tagName).toBe('DIV');
+        fireEvent.click(within(row(7)).getByRole('button', { name: 'Show less' }));
+        expect(row(7)).toHaveAccessibleName('Batch 7, open');
+        expect(screen.queryByText('Still open from SUN 11/01')).toBe(null);
     });
 
     it('a closed batch from an earlier day doesn\'t show up', async () => {
         await open([{ ...yesterday, status: 'used' }, today({ id: 'b', batchNo: 1 })]);
+        expect(screen.queryByRole('button', { name: /still open from earlier days/ })).toBe(null);
         expect(screen.queryByTestId('rice-row-7')).toBe(null);
     });
 
     it('viewing that same day doesn\'t list it twice', async () => {
         await open([yesterday]);
+        expect(earlierToggle()).toBeInTheDocument();
         await act(async () => { fireEvent.click(screen.getByLabelText('Previous day')); });
         await feed([yesterday]);
+        expect(screen.queryByRole('button', { name: /still open from earlier days/ })).toBe(null);
         expect(screen.getAllByTestId('rice-row-7')).toHaveLength(1);
     });
 });
@@ -645,6 +679,7 @@ describe('Fridge batches', () => {
         it('offers Morning Reading, Used and Tossed', async () => {
             nextMorning();
             await open([overnight()]);
+            openEarlier(2);
             const r = within(row(2));
             expect(r.getByText('Morning Reading')).toBeInTheDocument();
             expect(r.getByText('Used')).toBeInTheDocument();
@@ -654,6 +689,7 @@ describe('Fridge batches', () => {
         it('at 41F or below it just saves the reading', async () => {
             nextMorning();
             await open([overnight()]);
+            openEarlier(2);
             fireEvent.click(within(row(2)).getByText('Morning Reading'));
             expect(screen.getByLabelText('Reading in degrees F')).toHaveValue(null);
             fireEvent.change(screen.getByLabelText('Reading in degrees F'), { target: { value: '41' } });
@@ -666,6 +702,7 @@ describe('Fridge batches', () => {
         it('above 41F logs the toss, and says Toss even after the row leaves the list', async () => {
             nextMorning();
             await open([overnight()]);
+            openEarlier(2);
             fireEvent.click(within(row(2)).getByText('Morning Reading'));
             fireEvent.change(screen.getByLabelText('Reading in degrees F'), { target: { value: '44' } });
             await act(async () => { fireEvent.click(within(row(2)).getByRole('button', { name: 'Save' })); });
@@ -688,6 +725,7 @@ describe('Fridge batches', () => {
         it('a high morning number can be fixed before it closes anything, and a double tap can\'t answer the yes', async () => {
             nextMorning();
             await open([overnight()]);
+            openEarlier(2);
             fireEvent.click(within(row(2)).getByText('Morning Reading'));
             fireEvent.change(screen.getByLabelText('Reading in degrees F'), { target: { value: '83' } });
             const tap = () => fireEvent.click(within(row(2)).getByRole('button', { name: /^(Save|Yes, 83F: toss it)$/ }));
@@ -707,6 +745,7 @@ describe('Fridge batches', () => {
                 status: 'fridge', fridgedAt: iso(12, 55), fridgedBy: 'A',
                 readings: [{ kind: 'morning', tempF: 38, at: iso(7, 30, 3), enteredAt: iso(7, 30, 3), by: 'A' }],
             })]);
+            openEarlier(2);
             expect(row(2)).toHaveTextContent('Morning reading 38F, 7:30 AM. OK to use.');
             expect(row(2)).not.toHaveTextContent('Take the morning reading');
             const r = within(row(2));
@@ -717,6 +756,7 @@ describe('Fridge batches', () => {
         it('at 41F or below there\'s no card', async () => {
             nextMorning();
             await open([overnight()]);
+            openEarlier(2);
             fireEvent.click(within(row(2)).getByText('Morning Reading'));
             fireEvent.change(screen.getByLabelText('Reading in degrees F'), { target: { value: '38' } });
             await act(async () => { fireEvent.click(within(row(2)).getByRole('button', { name: 'Save' })); });
@@ -731,6 +771,9 @@ describe('Fridge batches', () => {
         it('past its use-by, the only way out is Tossed', async () => {
             vi.setSystemTime(new Date(2026, 10, 4, 8, 0));
             await open([overnight()]);
+            showEarlier();
+            expect(row(2)).toHaveTextContent('⚠ Check');   // the one line flags it
+            expand(2);
             const r = within(row(2));
             expect(r.getByText('PAST ITS USE-BY: TOSS IT')).toBeInTheDocument();
             expect(r.queryByText('Used')).toBe(null);
@@ -812,6 +855,7 @@ describe('Printed by mistake: delete', () => {
     it('a deleted open row from an earlier day doesn\'t linger at the top', async () => {
         const gone = today({ id: 'y', batchNo: 7, cookDay: '2026-11-01', deletedAt: iso(9, 0, 1), deletedBy: 'A', deleteReason: 'x' });
         await open([gone]);
+        expect(screen.queryByRole('button', { name: /still open from earlier days/ })).toBe(null);
         expect(screen.queryByTestId('rice-row-7')).toBe(null);
     });
 
@@ -1202,6 +1246,8 @@ describe('stores and language', () => {
         await open([y, fridge()], { props: { language: 'es' } });
         expect(screen.getByText('LUN 11/02/2026')).toBeInTheDocument();
         expect(row(2).textContent).toContain('Usar antes de MAR 11/03');
+        expect(earlierToggle()).toHaveTextContent('1 siguen abiertos de días anteriores');
+        openEarlier(7, true);
         expect(within(row(7)).getByText('Sigue abierto desde DOM 11/01')).toBeInTheDocument();
     });
 

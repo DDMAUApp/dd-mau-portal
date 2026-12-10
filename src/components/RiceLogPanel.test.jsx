@@ -73,6 +73,8 @@ const rollTo = (value) => {
     const step = value < Number(wheel().getAttribute('aria-valuenow')) ? 'ArrowDown' : 'ArrowUp';
     while (Number(wheel().getAttribute('aria-valuenow')) !== value) fireEvent.keyDown(wheel(), { key: step });
 };
+// Older-batch rows sit as one line until tapped open.
+const expand = (n) => fireEvent.click(screen.getByRole('button', { name: `Batch ${n}, open` }));
 const printedText = (call = 0) => printRiceLabelMock.mock.calls[call][0].rows.map((r) => r.text.trim());
 // What setDoc was given, by kind: low readings are their own write.
 const written = () => setDocMock.mock.calls.map((c) => c[1]);
@@ -208,12 +210,33 @@ describe('starting a batch', () => {
 
     it('the wheel goes back a full hour, and the log says how late', async () => {
         await open();
-        fireEvent.click(screen.getByText('60 min ago'));
+        expect(screen.queryByText('60 min ago')).toBe(null);   // past an hour it reads in hours
+        fireEvent.click(screen.getByText('1 h ago'));
         tapCenter();
         await pressToday();
         const logged = setDocMock.mock.calls[0][1];
         expect(logged).toMatchObject({ timeSource: 'picked', minutesLate: 60 });
         expect(new Date(logged.madeAt).getTime()).toBe(NOW.getTime() - 60 * 60000);
+    });
+
+    it('past an hour it steps by 5 minutes, back to 3 hours, and 90 minutes logs 90', async () => {
+        await open();
+        expect(screen.getByText('59 min ago')).toBeInTheDocument();
+        expect(screen.getByText('1 h 5 min ago')).toBeInTheDocument();
+        expect(screen.queryByText('1 h 1 min ago')).toBe(null);
+        expect(screen.queryByText('1 h 29 min ago')).toBe(null);
+        expect(screen.getByText('3 h ago')).toBeInTheDocument();
+        expect(screen.queryByText('3 h 5 min ago')).toBe(null);
+        expect(screen.getByText('Over 3 hr')).toBeInTheDocument();
+        fireEvent.click(screen.getByText('1 h 30 min ago'));
+        expect(screen.getByRole('slider', { name: 'When the rice came out' })).toHaveAttribute('aria-valuenow', '90');
+        expect(within(todayButton()).getByText('Toss by 3:30p')).toBeInTheDocument();
+        tapCenter();
+        await pressToday();
+        const logged = setDocMock.mock.calls[0][1];
+        expect(logged).toMatchObject({ timeSource: 'picked', minutesLate: 90 });
+        expect(new Date(logged.madeAt).getTime()).toBe(NOW.getTime() - 90 * 60000);
+        expect(printRiceLabelMock).toHaveBeenCalledTimes(1);
     });
 
     it('the wheel opens on the current time', async () => {
@@ -422,11 +445,13 @@ describe('below 135F', () => {
     });
 });
 
-describe('unmarked more than an hour', () => {
+describe('unmarked more than 3 hours', () => {
     it('gets a one-tap Toss it that logs no_sticker, not a sticker', async () => {
         await open();
-        fireEvent.click(screen.getByText('Over 1 hr'));
+        expect(screen.queryByText('Over 1 hr')).toBe(null);
+        fireEvent.click(screen.getByText('Over 3 hr'));
         expect(screen.getByText('Unmarked too long. Toss it.')).toBeInTheDocument();
+        expect(screen.getByText('More than 3 hours with no mark gets no sticker.')).toBeInTheDocument();
         expect(screen.queryByText('For Today')).toBe(null);
         expect(screen.queryByRole('spinbutton')).toBe(null);
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Toss it' })); });
@@ -438,7 +463,7 @@ describe('unmarked more than an hour', () => {
 
     it('a slip of the finger can go back to Now', async () => {
         await open();
-        fireEvent.click(screen.getByText('Over 1 hr'));
+        fireEvent.click(screen.getByText('Over 3 hr'));
         fireEvent.click(screen.getByText('Now'));
         expect(screen.getByText('For Today')).toBeInTheDocument();
     });
@@ -753,6 +778,10 @@ describe('older batches line', () => {
             batch({ id: 'new', batchNo: 2, madeAt: iso(12, 30), cookedAt: iso(12, 30) }),   // 30 minutes ago
             batch({ id: 'done', batchNo: 3, status: 'used' }),
         ]);
+        expect(screen.getByTestId('rice-row-1')).toHaveAccessibleName('Batch 1, open');
+        expect(screen.queryByText('All Gone')).toBe(null);   // one line until tapped
+        expect(screen.queryByText(/still open from earlier days/)).toBe(null);
+        expand(1);
         const row = screen.getByTestId('rice-row-1');
         expect(within(row).getByText('All Gone')).toBeInTheDocument();
         expect(within(row).getByText('Tossed')).toBeInTheDocument();
@@ -766,13 +795,18 @@ describe('older batches line', () => {
     it('caps the line and points at the log for the rest', async () => {
         await open();
         await feed([1, 2, 3, 4, 5].map((n) => batch({ id: `b${n}`, batchNo: n })));
+        expect(screen.getAllByRole('button', { name: /^Batch \d+, open$/ })).toHaveLength(3);
+        [1, 2, 3].forEach(expand);
         expect(screen.getAllByText('All Gone')).toHaveLength(3);
+        expect(screen.queryByTestId('rice-row-4')).toBe(null);
         expect(screen.getByText('2 more in the Rice Log')).toBeInTheDocument();
     });
 
     it('a batch past its toss time asks the three answers', async () => {
         await open();
         await feed([batch({ id: 'late', madeAt: iso(8, 0), cookedAt: iso(8, 0), tossByAt: iso(12, 0), wokByAt: iso(11, 45) })]);
+        expect(screen.getByTestId('rice-row-1')).toHaveTextContent('⚠ Check');   // the one line flags it
+        expand(1);
         const row = screen.getByTestId('rice-row-1');
         expect(within(row).getByText('I saw it gone in time')).toBeInTheDocument();
         expect(within(row).getByText('Tossed')).toBeInTheDocument();
@@ -780,21 +814,81 @@ describe('older batches line', () => {
         expect(within(row).queryByText('All Gone')).toBe(null);
     });
 
-    it('brings open batches from earlier days, labeled', async () => {
+    it('leaves open batches from earlier days to the Rice Log, with a link there that finds them labeled', async () => {
+        const y = batch({ id: 'y', cookDay: '2026-11-01', batchNo: 7, madeAt: iso(18, 0, 1), cookedAt: iso(18, 0, 1), tossByAt: iso(22, 0, 1), wokByAt: iso(21, 45, 1) });
         await open();
-        await feed([batch({ id: 'y', cookDay: '2026-11-01', batchNo: 7, madeAt: iso(18, 0, 1), cookedAt: iso(18, 0, 1), tossByAt: iso(22, 0, 1), wokByAt: iso(21, 45, 1) })]);
+        await feed([y]);
+        expect(screen.queryByTestId('rice-row-7')).toBe(null);
+        expect(screen.queryByRole('region', { name: 'Older batches' })).toBe(null);
+        fireEvent.click(screen.getByRole('button', { name: '1 still open from earlier days, see the Rice Log' }));
+        expect(screen.queryByRole('spinbutton')).toBe(null);
+        await feed([y]);
+        fireEvent.click(screen.getByRole('button', { name: '1 still open from earlier days' }));
+        expand(7);
         expect(within(screen.getByTestId('rice-row-7')).getByText('Still open from SUN 11/01')).toBeInTheDocument();
+    });
+
+    it('lists only today\'s, and counts the earlier days in the link', async () => {
+        await open();
+        const earlier = (id, n, d) => batch({ id, batchNo: n, cookDay: `2026-11-0${d}`, madeAt: iso(18, 0, d), cookedAt: iso(18, 0, d), tossByAt: iso(22, 0, d), wokByAt: iso(21, 45, d) });
+        await feed([earlier('x', 8, 1), batch({ id: 't', batchNo: 2 }), earlier('w', 9, 1)]);
+        const line = screen.getByRole('region', { name: 'Older batches' });
+        expect(within(line).getByTestId('rice-row-2')).toBeInTheDocument();
+        expect(screen.queryByTestId('rice-row-8')).toBe(null);
+        expect(screen.queryByTestId('rice-row-9')).toBe(null);
+        expect(screen.getByRole('button', { name: '2 still open from earlier days, see the Rice Log' })).toBeInTheDocument();
+        expect(screen.queryByText(/more in the Rice Log/)).toBe(null);   // earlier days don't count against the cap
+    });
+
+    it('an older batch is one line until tapped, and Show less folds it back', async () => {
+        await open();
+        await feed([batch({ pans: 2 })]);
+        const line = screen.getByTestId('rice-row-1');
+        expect(line.tagName).toBe('BUTTON');
+        expect(line).toHaveTextContent('#1');
+        expect(line).toHaveTextContent('11:00 AM · 2 pans · For Today · Toss by 3:00 PM');
+        expect(within(line).queryByRole('button')).toBe(null);
+        expect(screen.queryByRole('button', { name: 'Show less' })).toBe(null);
+        expand(1);
+        const card = screen.getByTestId('rice-row-1');
+        expect(card.tagName).toBe('DIV');
+        expect(within(card).getByText('All Gone')).toBeInTheDocument();
+        expect(within(card).getByText('Tossed')).toBeInTheDocument();
+        fireEvent.click(within(card).getByRole('button', { name: 'Show less' }));
+        expect(screen.getByTestId('rice-row-1')).toHaveAccessibleName('Batch 1, open');
+        expect(screen.queryByText('All Gone')).toBe(null);
+    });
+
+    it('a held close keeps the row open, even on Show less, so Undo stays in reach', async () => {
+        vi.useRealTimers();
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        vi.setSystemTime(NOW);
+        await open();
+        await feed([batch()]);
+        expand(1);
+        await act(async () => { fireEvent.click(within(screen.getByTestId('rice-row-1')).getByText('All Gone')); });
+        fireEvent.click(within(screen.getByTestId('rice-row-1')).getByRole('button', { name: 'Show less' }));
+        const row = screen.getByTestId('rice-row-1');
+        expect(row.tagName).toBe('DIV');
+        await act(async () => { fireEvent.click(within(row).getByRole('button', { name: 'Undo' })); });
+        await act(async () => { vi.advanceTimersByTime(20000); });
+        expect(updateDocMock).not.toHaveBeenCalled();
+        expect(screen.getByTestId('rice-row-1')).toHaveAccessibleName('Batch 1, open');   // folds once nothing is held
     });
 
     it('never offers a fridge button on a For Today batch', async () => {
         await open();
         await feed([batch()]);
+        expand(1);
+        expect(within(screen.getByTestId('rice-row-1')).getByText('All Gone')).toBeInTheDocument();
         expect(screen.queryByText('Into Fridge')).toBe(null);
     });
 
     it('a timed-out older batch warns and offers It came out, instead of a bare Reprint', async () => {
         await open();
         await feed([batch({ id: 'late', madeAt: iso(9, 0), cookedAt: iso(9, 0), tossByAt: iso(16, 0), prints: [{ ok: false, error: 'printer timeout', copies: 1 }] })]);
+        expect(screen.getByTestId('rice-row-1')).toHaveTextContent('⚠ Sticker');   // the one line flags it
+        expand(1);
         const row = screen.getByTestId('rice-row-1');
         expect(row).toHaveTextContent('Printer timed out. Check whether a sticker came out.');
         await act(async () => { fireEvent.click(within(row).getByRole('button', { name: 'It came out' })); });
@@ -805,12 +899,13 @@ describe('older batches line', () => {
     it('a definite print failure on an older batch has no It came out', async () => {
         await open();
         await feed([batch({ id: 'late', madeAt: iso(9, 0), cookedAt: iso(9, 0), tossByAt: iso(16, 0), prints: [{ ok: false, error: 'printer_rejected', copies: 1 }] })]);
+        expand(1);
         const row = screen.getByTestId('rice-row-1');
         expect(within(row).getByRole('button', { name: 'Reprint' })).toBeInTheDocument();
         expect(within(row).queryByRole('button', { name: 'It came out' })).toBe(null);
     });
 
-    it('a high morning reading here leaves a card that stays until someone dismisses it', async () => {
+    it('a high morning reading (taken in the log, where yesterday\'s batch lives) leaves a card that stays until someone dismisses it', async () => {
         vi.setSystemTime(new Date(2026, 10, 3, 8, 0));
         const overnight = batch({
             id: 'f', batchNo: 2, route: 'cooling', status: 'fridge', fridgedAt: iso(12, 55), fridgedBy: 'A',
@@ -818,6 +913,11 @@ describe('older batches line', () => {
         });
         await open();
         await feed([overnight]);
+        expect(screen.queryByTestId('rice-row-2')).toBe(null);   // yesterday's: not on the sticker side
+        fireEvent.click(screen.getByRole('button', { name: '1 still open from earlier days, see the Rice Log' }));
+        await feed([overnight]);
+        fireEvent.click(screen.getByRole('button', { name: '1 still open from earlier days' }));
+        expand(2);
         const row = screen.getByTestId('rice-row-2');
         fireEvent.click(within(row).getByText('Morning Reading'));
         fireEvent.change(screen.getByLabelText('Reading in degrees F'), { target: { value: '50' } });
@@ -827,6 +927,10 @@ describe('older batches line', () => {
         expect(updateDocMock.mock.calls[0][1]).toMatchObject({ status: 'tossed', tossReason: 'morning_above_41' });
         await feed([{ ...overnight, status: 'tossed', tossReason: 'morning_above_41', tossedAt: iso(8, 0, 3), tossedBy: 'L' }]);
         expect(screen.queryByTestId('rice-row-2')).toBe(null);
+        expect(screen.getByText('50F: TOSS IT')).toBeInTheDocument();
+        expect(screen.getByText(/Batch #2 is above 41F/)).toBeInTheDocument();
+        // It follows the cook back to the sticker side.
+        fireEvent.click(screen.getByRole('button', { name: 'Start a batch' }));
         expect(screen.getByText('50F: TOSS IT')).toBeInTheDocument();
         expect(screen.getByText(/Batch #2 is above 41F/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Done' }));
@@ -840,6 +944,8 @@ describe('older batches line', () => {
         updateDocMock.mockImplementationOnce(() => new Promise(() => {}));   // offline: never acked
         await open();
         await feed([batch({ id: 'a', batchNo: 1 }), batch({ id: 'b', batchNo: 2 })]);
+        expand(1);
+        expand(2);
         const first = screen.getByTestId('rice-row-1');
         await act(async () => { fireEvent.click(within(first).getByText('All Gone')); });
         await act(async () => { vi.advanceTimersByTime(15000); });
@@ -923,6 +1029,7 @@ describe('a held close across the two views', () => {
         vi.setSystemTime(NOW);
         await open();
         await feed([batch()]);
+        expand(1);
         await act(async () => { fireEvent.click(within(screen.getByTestId('rice-row-1')).getByText('All Gone')); });
         fireEvent.click(screen.getByRole('button', { name: 'Rice Log' }));
         await feed([batch()]);

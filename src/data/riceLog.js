@@ -66,8 +66,9 @@ export const RICE_MAX_70F = 70;
 export const RICE_MAX_41F = 41;
 export const RICE_MAX_COPIES = 4;
 // For Today only, and each one flags the row. Owner raised it from 10 minutes to an
-// hour on 2026-11-05: the 135F+ probe still has to pass.
-export const RICE_MAX_LATE_MINUTES = 60;
+// hour on 2026-11-05, then past an hour on 2026-12-10 (3 hours; the toss time
+// still counts from when it really came out). The 135F+ probe still has to pass.
+export const RICE_MAX_LATE_MINUTES = 180;
 export const RICE_OPEN_WINDOW_MIN = 10;      // any staff may edit or delete inside this
 export const RICE_UNDO_MS = 15000;           // All Gone / Tossed hold their write this long
 export const RICE_AFTER_DELETE_FLAG_MIN = 30;

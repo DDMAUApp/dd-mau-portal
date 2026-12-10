@@ -2,7 +2,7 @@
 // (2026-11-03): what it is, how it ended, and the buttons it needs right now.
 // See src/data/riceLog.js for the rules behind them.
 import { useState } from 'react';
-import { CheckCircle2, Printer, Snowflake, Thermometer, Trash2 } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronUp, Printer, Snowflake, Thermometer, Trash2 } from 'lucide-react';
 import {
     RICE_MAX_41F, RICE_MAX_70F, RICE_MAX_COPIES, RICE_STATUS,
     addRiceReading, buildRiceEdit, editRiceBatch, fmtRiceTime, isRiceDeleted, isRiceFridgeRoute, isRiceOpen,
@@ -84,8 +84,10 @@ const CLOSE_LABELS = {
 
 export default function RiceBatchRow({
     row, now, tx, isEs, isLead = false, staffName, dayRows = [], actions, compact = false, showDay = false,
+    oneLine = false,   // 2026-12-10: older batches as one small line; tap to open
 }) {
     const [panel, setPanel] = useState(null);     // fridge | reading | morning | edit | history | delete | reprint
+    const [expanded, setExpanded] = useState(false);
     const [denied, setDenied] = useState(null);
     // The screen only redraws every so often. A tap that finds a deadline has
     // passed moves this row's clock up, so it shows the buttons that now apply.
@@ -159,9 +161,37 @@ export default function RiceBatchRow({
         actions.requestClose(row, kind);
     };
 
+    if (oneLine && !expanded && !hold) {
+        const due = tossedAtStart ? ''
+            : fridgeRoute ? `${tx('Use by', 'Usar antes de')} ${riceScreenDay(row.useByDay, isEs)}`
+                : row.tossByAt ? `${tx('Toss by', 'Tirar antes de')} ${fmtRiceTime(row.tossByAt)}` : '';
+        const alarm = state === 'tossNow' || state === 'pastUseBy' || state === 'past70';
+        return (
+            <button type="button" onClick={() => setExpanded(true)} data-testid={`rice-row-${row.batchNo}`}
+                aria-label={tx(`Batch ${row.batchNo}, open`, `Lote ${row.batchNo}, abrir`)}
+                className={`w-full flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left active:scale-[0.99] ${tone}`}>
+                <span className="text-sm font-black text-dd-text">#{row.batchNo}</span>
+                <span className="flex-1 min-w-0 truncate text-[13px] font-bold text-dd-text tabular-nums">
+                    {fmtRiceTime(riceMadeAt(row))}
+                    {pans != null && ` · ${pans} ${isEs ? (pans === 1 ? 'bandeja' : 'bandejas') : (pans === 1 ? 'pan' : 'pans')}`}
+                    {` · ${chip.label}`}
+                    {due && ` · ${due}`}
+                </span>
+                {(alarm || failed) && (
+                    <span className="shrink-0 text-[11px] font-black text-red-700">⚠ {failed ? tx('Sticker', 'Etiqueta') : tx('Check', 'Revisar')}</span>
+                )}
+                <ChevronDown size={16} className="shrink-0 text-dd-text-2" aria-hidden="true" />
+            </button>
+        );
+    }
+
     return (
         <div className={`rounded-xl border-2 ${compact ? 'p-2' : 'p-3'} ${tone}`} data-testid={`rice-row-${row.batchNo}`}>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                {oneLine && (
+                    <button type="button" onClick={() => { setExpanded(false); closePanel(); }} aria-label={tx('Show less', 'Mostrar menos')}
+                        className="order-last ml-auto p-1 -m-1 text-dd-text-2"><ChevronUp size={16} /></button>
+                )}
                 <span className={`text-lg font-black text-dd-text ${deleted || voided ? 'line-through' : ''}`}>#{row.batchNo}</span>
                 <span className={`px-2 py-0.5 rounded-full border text-[11px] font-black ${chip.cls}`}>{chip.label}</span>
                 {showDay && (

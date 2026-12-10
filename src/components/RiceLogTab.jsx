@@ -100,6 +100,7 @@ export default function RiceLogTab({ location = 'webster', staffName, staffList 
     const ownActions = useRiceBatchActions({ location: loc, staffName, language });
     const actions = sharedActions || ownActions;
     const [showDeleted, setShowDeleted] = useState(false);
+    const [showEarlier, setShowEarlier] = useState(false);
 
     const allRows = rows || [];
     const deletedRows = allRows.filter(isRiceDeleted);
@@ -188,11 +189,17 @@ export default function RiceLogTab({ location = 'webster', staffName, staffList 
 
             <RiceTossAlerts actions={actions} tx={tx} />
 
+            {/* Today first (Andrew 2026-12-10): earlier days' open batches fold
+                into one line, and open as one-line rows. */}
             {earlierOpen.length > 0 && (
-                <section className="space-y-2" aria-label={tx('Still open from earlier days', 'Siguen abiertos de días anteriores')}>
-                    <h2 className="text-sm font-black text-amber-900">{tx('Still open from earlier days', 'Siguen abiertos de días anteriores')}</h2>
-                    {earlierOpen.map((r) => (
-                        <RiceBatchRow key={r.id} row={r} dayRows={[r]} showDay {...rowProps} />
+                <section className="space-y-1.5" aria-label={tx('Still open from earlier days', 'Siguen abiertos de días anteriores')}>
+                    <button type="button" onClick={() => setShowEarlier((v) => !v)} aria-expanded={showEarlier}
+                        className="w-full min-h-[40px] flex items-center justify-between rounded-lg border border-amber-300 bg-amber-50 px-3 text-sm font-black text-amber-900">
+                        <span>{tx(`${earlierOpen.length} still open from earlier days`, `${earlierOpen.length} siguen abiertos de días anteriores`)}</span>
+                        <span aria-hidden="true">{showEarlier ? '▲' : '▼'}</span>
+                    </button>
+                    {showEarlier && earlierOpen.map((r) => (
+                        <RiceBatchRow key={r.id} row={r} dayRows={[r]} showDay compact oneLine {...rowProps} />
                     ))}
                 </section>
             )}
