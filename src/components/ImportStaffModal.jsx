@@ -57,6 +57,7 @@ import { useState, useMemo, useRef } from 'react';
 import { db } from '../firebase';
 import { doc, getDoc } from 'firebase/firestore';
 import ModalPortal from './ModalPortal';
+import { knownPins } from '../data/staffDoc';
 
 // Canonical role list — mirrors AdminPanel.roleOptions so dropdowns
 // match the rest of the staff UI. Kept in sync manually; if either
@@ -238,6 +239,11 @@ export default function ImportStaffModal({ existingStaff, defaultLocation, langu
         const out = new Set();
         for (const s of (existingStaff || [])) {
             const p = String(s?.pin ?? '').trim();
+            if (/^\d{4}$/.test(p)) out.add(p);
+        }
+        // Stage C: PINs held only by the server (loaded by Admin) count too.
+        for (const v of Object.values(knownPins())) {
+            const p = String(v ?? '').trim();
             if (/^\d{4}$/.test(p)) out.add(p);
         }
         return out;

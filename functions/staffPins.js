@@ -8,9 +8,9 @@
 //     every roster write. Nothing in the app changes.
 //   B — the app asks the server to check PINs (lock screen, Admin, Recipes,
 //     owner prompt) and Admin PIN edits write the private copy.
-//   C — once every device runs B, PINs are removed from config/staff. The
-//     mirror below already handles that: an entry with no PIN in the list
-//     KEEPS its private PIN; only people removed from the roster are dropped.
+//   C — once every device runs B, PINs are removed from config/staff
+//     (switch: staff_secure/pin_settings.stripList). An entry with no PIN in
+//     the list KEEPS its private PIN; only people removed are dropped.
 //
 // Never log PIN values.
 
@@ -62,24 +62,54 @@ function withPrivatePins(list, privatePins) {
 }
 
 const PINS_DOC = "staff_secure/pins";
+// Stage C switch (2026-12-10). { stripList: true } → after copying, PINs are
+// removed from the public list. Flip to false (then restore-pins script) to
+// undo; the private copy is never touched by the strip.
+const SETTINGS_DOC = "staff_secure/pin_settings";
+
+// Remove a record's PIN from the list ONLY when the private copy holds that
+// exact PIN for that person (so nothing can be lost). Returns the new list
+// and how many were removed.
+function stripListPins(list, pins) {
+    const map = pins && typeof pins === "object" ? pins : {};
+    let stripped = 0;
+    const out = (Array.isArray(list) ? list : []).map((s) => {
+        if (!s || s.id == null || !validPin(s.pin)) return s;
+        if (map[String(Number(s.id))] !== normPin(s.pin)) return s;
+        const { pin: _gone, ...rest } = s;
+        stripped++;
+        return rest;
+    });
+    return { list: out, stripped };
+}
 
 function makeMirrorStaffPins({ onDocumentWritten, db, FieldValue, logger }) {
     return onDocumentWritten({ document: "config/staff", region: "us-central1", maxInstances: 1 }, async (event) => {
         const after = event.data?.after;
         if (!after || !after.exists) return; // roster doc deleted — keep the private copy
-        const list = (after.data() || {}).list;
-        if (!Array.isArray(list) || list.length === 0) return; // never wipe from an empty/broken write
+        const staffRef = db.doc("config/staff");
         const ref = db.doc(PINS_DOC);
-        const stats = await db.runTransaction(async (tx) => {
-            const cur = await tx.get(ref);
+        const out = await db.runTransaction(async (tx) => {
+            // Read the roster fresh (not the event snapshot): events can
+            // arrive out of order, the live doc can't.
+            const [staffSnap, cur, settings] = await Promise.all([tx.get(staffRef), tx.get(ref), tx.get(db.doc(SETTINGS_DOC))]);
+            const data = staffSnap.exists ? (staffSnap.data() || {}) : {};
+            const list = data.list;
+            if (!Array.isArray(list) || list.length === 0) return null; // never act on an empty/broken roster
             const { pins, changed, stats } = mirrorPins(list, cur.exists ? (cur.data() || {}).pins : {});
-            if (!changed) return null;
-            tx.set(ref, { pins, updatedAt: FieldValue.serverTimestamp() });
-            return stats;
+            if (changed) tx.set(ref, { pins, updatedAt: FieldValue.serverTimestamp() });
+            let stripped = 0;
+            if (settings.exists && (settings.data() || {}).stripList === true) {
+                const r = stripListPins(list, pins);
+                stripped = r.stripped;
+                // Same write shape + rev protocol as the app (staffDoc.js).
+                if (stripped > 0) tx.set(staffRef, { list: r.list, rev: (typeof data.rev === "number" ? data.rev : 0) + 1 });
+            }
+            return changed || stripped ? { ...stats, changed, stripped } : null;
         });
-        if (stats && stats.held) logger.warn("staff pins mirrored — many people missing from the roster write, PINs held", stats);
-        else if (stats) logger.info("staff pins mirrored", stats);
+        if (out && out.held) logger.warn("staff pins mirrored — many people missing from the roster write, PINs held", out);
+        else if (out) logger.info("staff pins mirrored", out);
     });
 }
 
-module.exports = { mirrorPins, withPrivatePins, makeMirrorStaffPins, PINS_DOC };
+module.exports = { mirrorPins, withPrivatePins, stripListPins, makeMirrorStaffPins, PINS_DOC, SETTINGS_DOC };

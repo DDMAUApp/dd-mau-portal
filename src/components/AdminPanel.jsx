@@ -29,7 +29,7 @@ import { getPositionTemplate, hasPositionTemplate } from '../data/positionTempla
 // separate chunk that failed to load on a stale-cached PWA — the rename then
 // silently no-op'd while the staff record had already saved (orphaned data).
 import { renameStaffEverywhere, removeStaffFromChats } from '../data/renameStaff';
-import { mutateStaffList, removeStaffRecord, appendStaffRecord, setKnownPins } from '../data/staffDoc';
+import { mutateStaffList, removeStaffRecord, appendStaffRecord, setKnownPins, knownPins } from '../data/staffDoc';
 import { fetchOwnerPins, rosterHasPins } from '../data/pinAuth';
 import DeletedStaffSection from './DeletedStaffSection';
 import { auditAvailabilityChange } from '../data/audit';
@@ -4153,6 +4153,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                                 const res = await runRosterMutation((list, { idFloor = 0 } = {}) => {
                                     const names = new Set(list.map(s => String(s?.name || '').trim().toLowerCase()));
                                     const pins = new Set(list.map(s => String(s?.pin ?? '').trim()));
+                                    for (const v of Object.values(knownPins())) pins.add(String(v ?? '').trim());
                                     let nextId = Math.max(idFloor, list.reduce((m, s) => Math.max(m, Number(s?.id) || 0), 0)) + 1;
                                     const added = [];
                                     let skipped = 0;

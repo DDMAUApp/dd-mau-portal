@@ -38,7 +38,7 @@ const deleteDoc = (...a) => watchdogWrite(_fsDeleteDoc(...a));
 const getDoc = (...a) => watchdogRead(_fsGetDoc(...a));
 import { LETTER_BODY_EN, LETTER_BODY_ES, letterVars } from './OnboardingOfferLetter';
 import { appendStaffRecord } from '../data/staffDoc';
-import { serverPickFreePin, rosterHasPins } from '../data/pinAuth';
+import { serverPickFreePin, rosterHasPins, fetchOwnerPins } from '../data/pinAuth';
 import { classifyDocFiles, docsWaitingReview, PASSWORD_SETUP_MS, olderVersionLabel } from '../data/staffDocuments';
 import { getPositionTemplate } from '../data/positionTemplates';
 import { normalizeToE164 } from '../data/sms';
@@ -924,17 +924,35 @@ function HireDetail({ hire, isEs, staffName, staffList = [], docOverrides, templ
     // with both store links (+ their PIN once they're on the roster, matched
     // by onboardingHireId). Same manual sms: pattern as the onboarding
     // invite — no Twilio. Builder + copy live in data/appInvite.js.
+    const inviteRec = useMemo(() => (Array.isArray(staffList) ? staffList : [])
+        .find((s) => s?.onboardingHireId && s.onboardingHireId === hire.id) || null, [staffList, hire.id]);
+    const inviteRecId = inviteRec?.id ?? null;
+    const inviteListPin = /^\d{4}$/.test(String(inviteRec?.pin ?? '').trim()) ? String(inviteRec.pin).trim() : '';
+    // Stage C (2026-12-10): PINs aren't in the staff list anymore — owners
+    // get the hire's PIN from the server. No pass / offline → the invite
+    // just says "I'll send your PIN soon", same as before they're added.
+    const [serverInvitePin, setServerInvitePin] = useState('');
+    useEffect(() => {
+        setServerInvitePin('');
+        if (inviteRecId == null || inviteListPin) return undefined;
+        let alive = true;
+        const myId = (Array.isArray(staffList) ? staffList : []).find(s => s?.name === staffName)?.id;
+        if (myId == null) return undefined;
+        fetchOwnerPins(myId).then((r) => {
+            if (alive && r?.pins) setServerInvitePin(String(r.pins[String(Number(inviteRecId))] || ''));
+        }).catch(() => { /* invite falls back to "PIN soon" */ });
+        return () => { alive = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [inviteRecId, inviteListPin, staffName]);
     const appInviteHref = useMemo(() => {
         if (!hire.phone) return null;
-        const list = Array.isArray(staffList) ? staffList : [];
-        const rec = list.find((s) => s?.onboardingHireId && s.onboardingHireId === hire.id);
         const text = buildAppInviteText({
             name: hire.personal?.legalName || hire.name,
-            pin: rec?.pin ? String(rec.pin) : '',
+            pin: inviteListPin || serverInvitePin,
             lang: hire.preferredLanguage === 'es' ? 'es' : 'en',
         });
         return appInviteSmsHref(hire.phone, text);
-    }, [staffList, hire.id, hire.phone, hire.name, hire.personal?.legalName, hire.preferredLanguage]);
+    }, [inviteListPin, serverInvitePin, hire.phone, hire.name, hire.personal?.legalName, hire.preferredLanguage]);
 
     const addToStaff = async () => {
         if (addingStaff) return;
