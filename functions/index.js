@@ -7029,3 +7029,10 @@ void _staffAuth;
 // server sign-in never trusts the public list. Changes nothing in the app.
 const { makeMirrorStaffPins } = require("./staffPins");
 exports.mirrorStaffPins = makeMirrorStaffPins({ onDocumentWritten, db, FieldValue, logger });
+
+// Server PIN checks (sign-in step 1, stage B — 2026-12-09). See pinService.js.
+const { makePinService } = require("./pinService");
+const _pinService = makePinService({ onCall, HttpsError, db, FieldValue, logger });
+exports.pinCheck = _pinService.pinCheck;
+exports.ownerStaffPins = _pinService.ownerStaffPins;
+exports.pickFreePin = _pinService.pickFreePin;
