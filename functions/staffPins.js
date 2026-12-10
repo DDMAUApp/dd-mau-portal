@@ -46,12 +46,16 @@ function mirrorPins(list, existing) {
     return { pins, changed, stats: { total: keys.length, fromList, kept, dropped, held } };
 }
 
-// Roster entries with the PRIVATE pin attached (falls back to the list's own
-// pin only if the private copy hasn't caught up yet — stage A/B safety net).
+// Roster entries with a usable PIN. A PIN in the list itself is always the
+// newest write (the private copy is mirrored FROM it a second or two later),
+// so it wins; the private copy fills in wherever the list has none (stage C).
+// (Review 2026-12-09: private-first made a just-changed PIN fail until the
+// mirror caught up.)
 function withPrivatePins(list, privatePins) {
     const map = privatePins && typeof privatePins === "object" ? privatePins : {};
     return (Array.isArray(list) ? list : []).map((s) => {
         if (!s || s.id == null) return s;
+        if (validPin(s.pin)) return { ...s, pin: normPin(s.pin) };
         const p = map[String(Number(s.id))];
         return validPin(p) ? { ...s, pin: normPin(p) } : s;
     });

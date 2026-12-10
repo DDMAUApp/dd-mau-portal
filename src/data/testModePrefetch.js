@@ -127,10 +127,14 @@ export function scrubRoster(list, testName) {
         next += 1;
         return p;
     };
+    // Stage C (PINs off the public list): nothing to hide, and no real PINs
+    // to steer around — leave PIN fields absent.
+    const hasPins = used.size > 0;
     return list.map((s) => {
         if (!s || typeof s !== 'object') return s;
         const { fcmTokens, ...rest } = s;
         if (s.name === testName) return { ...rest, ...FULL_ACCESS, testMode: true };
+        if (!hasPins) { const { pin, ...noPin } = rest; return noPin; }
         return { ...rest, pin: fakePin() };
     });
 }

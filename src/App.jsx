@@ -605,6 +605,8 @@ try {
             // is the first thing the user sees.
             const priorStaff = localStorage.getItem('ddmau:staffName');
             localStorage.removeItem('ddmau:staffName');
+            // Stage B (2026-12-09): the PIN pass belongs to whoever signed in.
+            localStorage.removeItem('ddmau:pinPass');
             // 2026-05-24 audit fix: also tell FCM to invalidate this
             // device's token + clear the prior staff's fcmTokens entry.
             // Otherwise: shared-iPad-at-restaurant goes cold overnight,
@@ -877,6 +879,12 @@ export default function App() {
     // Persist session-level state on every change. Logout (setStaffName(null))
     // also clears the stored value via SS.set's null branch.
     useEffect(() => { if (!TEST_MODE) SS.set("staffName", staffName); }, [staffName]);
+    // Stage B (2026-12-09): any sign-out (logout, idle relock, a lock screen
+    // on boot) drops the PIN pass — it belongs to whoever typed the PIN.
+    useEffect(() => {
+        if (staffName || TEST_MODE) return;
+        try { localStorage.removeItem('ddmau:pinPass'); } catch { /* ignore */ }
+    }, [staffName]);
     // Test mode guards (src/data/testMode.js):
     //  • In test mode, being logged out (logout, idle relock, a lock screen
     //    on boot) ends test mode — restore the device, reload to the real app.
@@ -2515,6 +2523,8 @@ export default function App() {
         // (readable via devtools with no PIN). Clear it on sign-out; the
         // next signed-in open re-seeds it from the live doc.
         try { localStorage.removeItem('ddmau:recipes:v1'); } catch {}
+        // Stage B (2026-12-09): the PIN pass belongs to whoever signed in.
+        try { localStorage.removeItem('ddmau:pinPass'); } catch {}
         setStaffName(null);
         setActiveTab('home');
         // (2026-06-24: reload-on-logout workaround removed — the

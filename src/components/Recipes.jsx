@@ -15,6 +15,7 @@ const updateDoc = (...a) => watchdogWrite(_fsUpdateDoc(...a));
 const runTransaction = (...a) => watchdogTransaction(_fsRunTransaction(...a));
 import { t } from '../data/translations';
 import { isAdmin } from '../data/staff';
+import { verifyPin } from '../data/pinAuth';
 import { ALLERGEN_ORDER, allergenLabel, allergenEmoji, allergenTone, sortAllergens } from '../data/allergens';
 import { matchesRecipeQuery } from '../data/recipeSearch';
 import { useAiSearch } from '../data/aiSearch';
@@ -273,26 +274,36 @@ export default function Recipes({ language, staffName, staffList, storeLocation,
         }
         setExpandedRecipe(recipeId);
     };
-    const submitPin = () => {
-        const expected = String(currentStaffRecord?.pin || '').trim();
-        if (!expected) {
-            // No PIN on record (e.g. local DEFAULT_STAFF entry) — allow but log.
-            setLastUnlockAt(Date.now());
-            setPinPromptOpen(false);
-            if (pendingExpandId != null) setExpandedRecipe(pendingExpandId);
-            setPendingExpandId(null);
-            return;
-        }
-        if (String(pinInput).trim() === expected) {
+    // Stage B (2026-12-09): the PIN is checked by the server (pinAuth). No
+    // connection → the old on-phone compare while the list still has PINs.
+    const [pinChecking, setPinChecking] = useState(false);
+    const pinCheckingRef = useRef(false);
+    const submitPin = async () => {
+        if (pinCheckingRef.current) return;
+        const unlock = () => {
             setLastUnlockAt(Date.now());
             setPinPromptOpen(false);
             if (pendingExpandId != null) setExpandedRecipe(pendingExpandId);
             setPendingExpandId(null);
             setPinInput('');
             setPinError('');
-        } else {
-            setPinError(isEs ? 'PIN incorrecto' : 'Wrong PIN');
+        };
+        if (currentStaffRecord?.id == null) {
+            // No record to check against (e.g. local DEFAULT_STAFF entry) — allow, as before.
+            unlock();
+            return;
         }
+        pinCheckingRef.current = true;
+        setPinChecking(true);
+        let v;
+        try { v = await verifyPin({ pin: pinInput, staffId: currentStaffRecord.id, staffList: currentStaffRecord ? [currentStaffRecord] : [] }); }
+        finally { pinCheckingRef.current = false; setPinChecking(false); }
+        if (v === 'ok') { unlock(); return; }
+        setPinError(v === 'offline'
+            ? (isEs ? 'Sin conexión. Intenta de nuevo.' : 'No connection. Try again.')
+            : v === 'locked'
+                ? (isEs ? 'Demasiados intentos. Intenta más tarde.' : 'Too many attempts. Try again later.')
+                : (isEs ? 'PIN incorrecto' : 'Wrong PIN'));
     };
 
     // Bring a freshly opened recipe into view (its header may be near the
@@ -1137,9 +1148,9 @@ export default function Recipes({ language, staffName, staffList, storeLocation,
                                 className="flex-1 py-2 rounded-lg bg-gray-100 text-gray-700 text-sm font-bold">
                                 {isEs ? 'Cancelar' : 'Cancel'}
                             </button>
-                            <button onClick={submitPin}
-                                className="flex-1 py-2 rounded-lg bg-mint-700 text-white text-sm font-bold">
-                                {isEs ? 'Desbloquear' : 'Unlock'}
+                            <button onClick={submitPin} disabled={pinChecking}
+                                className="flex-1 py-2 rounded-lg bg-mint-700 text-white text-sm font-bold disabled:opacity-60">
+                                {pinChecking ? (isEs ? 'Verificando…' : 'Checking…') : (isEs ? 'Desbloquear' : 'Unlock')}
                             </button>
                         </div>
                     </div>

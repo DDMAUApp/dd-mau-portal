@@ -36,17 +36,24 @@ describe('owner PIN re-confirm', () => {
 
     it('the prompt confirms on an owner PIN and refuses anyone else’s', async () => {
         vi.resetModules();
+        // Stage B (2026-12-09): the prompt asks the server (pinAuth.verifyPin).
+        // Stand in for the server here: owner PINs from the roster are 'ok'.
+        const verifyPin = vi.fn(async ({ pin, owner, staffList }) =>
+            (owner && staffList.some(s => [40, 41].includes(s.id) && s.pin === pin)) ? 'ok' : 'wrong');
+        vi.doMock('./pinAuth', () => ({ verifyPin }));
         const { default: AdminPinPrompt } = await import('../components/AdminPinPrompt');
         const onConfirm = vi.fn();
         render(<AdminPinPrompt title="Turn on test mode" staffList={ROSTER} onConfirm={onConfirm} onCancel={() => {}} />);
         const input = screen.getByLabelText('Admin PIN');
         fireEvent.change(input, { target: { value: '3333' } });
         fireEvent.click(screen.getByText('Confirm'));
+        expect(await screen.findByText('Wrong admin PIN')).toBeInTheDocument();
         expect(onConfirm).not.toHaveBeenCalled();
-        expect(screen.getByText('Wrong admin PIN')).toBeInTheDocument();
+        expect(verifyPin).toHaveBeenLastCalledWith(expect.objectContaining({ pin: '3333', owner: true }));
         fireEvent.change(input, { target: { value: '2222' } });
         fireEvent.click(screen.getByText('Confirm'));
-        expect(onConfirm).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+        vi.doUnmock('./pinAuth');
     });
 });
 

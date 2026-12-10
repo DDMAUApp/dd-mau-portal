@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Eye, EyeOff, Settings } from 'lucide-react';
 import { PageHeader } from '../v2/PageShell';
 import { db } from '../firebase';
@@ -29,7 +29,8 @@ import { getPositionTemplate, hasPositionTemplate } from '../data/positionTempla
 // separate chunk that failed to load on a stale-cached PWA — the rename then
 // silently no-op'd while the staff record had already saved (orphaned data).
 import { renameStaffEverywhere, removeStaffFromChats } from '../data/renameStaff';
-import { mutateStaffList, removeStaffRecord, appendStaffRecord } from '../data/staffDoc';
+import { mutateStaffList, removeStaffRecord, appendStaffRecord, setKnownPins } from '../data/staffDoc';
+import { fetchOwnerPins, rosterHasPins } from '../data/pinAuth';
 import DeletedStaffSection from './DeletedStaffSection';
 import { auditAvailabilityChange } from '../data/audit';
 import { startOfWeek, addDays, toDateStr, formatDateShort, pruneAvailabilityWeeks } from '../data/scheduleCore';
@@ -1215,7 +1216,79 @@ export default function AdminPanel(props) {
             </div>
         );
     }
-    return <AdminPanelInner {...props} />;
+    return <AdminPanelWithPins {...props} />;
+}
+
+// Stage B (2026-12-09): owners load every PIN from the server
+// (pinAuth.fetchOwnerPins) and the Admin screens use those wherever the
+// public list has none — so the PIN view, edit, add and import keep working
+// once PINs leave the list (stage C). While the list still has PINs nothing
+// changes on screen. setKnownPins feeds the roster's duplicate-PIN check.
+function AdminPanelWithPins(props) {
+    const { staffList: liveList, staffName, setStaffList, language } = props;
+    const isEs = language === 'es';
+    const myId = (liveList || []).find(s => s && s.name === staffName)?.id;
+    const [ownerPins, setOwnerPins] = useState(null);
+    const [needPin, setNeedPin] = useState(false);
+    const [askPin, setAskPin] = useState(false);
+    const aliveRef = useRef(true);
+    const load = useCallback(async () => {
+        if (myId == null) return;
+        const r = await fetchOwnerPins(myId);
+        if (!aliveRef.current) return;
+        if (r.pins) { setOwnerPins(r.pins); setKnownPins(r.pins); setNeedPin(false); }
+        else if (r.needPin) setNeedPin(true);
+    }, [myId]);
+    useEffect(() => {
+        aliveRef.current = true;
+        load();
+        return () => { aliveRef.current = false; setKnownPins({}); };
+    }, [load]);
+    const merged = useMemo(() => {
+        if (!ownerPins) return liveList;
+        return (liveList || []).map(s => {
+            if (!s || s.id == null || /^\d{4}$/.test(String(s.pin ?? '').trim())) return s;
+            const p = ownerPins[String(Number(s.id))];
+            return p ? { ...s, pin: p } : s;
+        });
+    }, [liveList, ownerPins]);
+    // After a save, re-read the server's PINs (the mirror catches up in ~1-3s).
+    const timersRef = useRef([]);
+    useEffect(() => () => timersRef.current.forEach(clearTimeout), []);
+    const setStaffListAndRefresh = useCallback((l) => {
+        setStaffList(l);
+        timersRef.current.forEach(clearTimeout);
+        timersRef.current = [setTimeout(load, 2500), setTimeout(load, 8000)];
+    }, [setStaffList, load]);
+    const pinsHidden = !rosterHasPins(liveList) && !ownerPins && needPin;
+    return (
+        <>
+            {pinsHidden && (
+                <div className="mx-3 mt-3 p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-sm flex items-center gap-3">
+                    <span className="flex-1">{isEs
+                        ? 'Los PIN están ocultos. Ingresa tu PIN para verlos o cambiarlos.'
+                        : 'PINs are hidden. Enter your PIN to see or change them.'}</span>
+                    <button type="button" onClick={() => setAskPin(true)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-bold text-xs">
+                        {isEs ? 'Ingresar PIN' : 'Enter PIN'}
+                    </button>
+                </div>
+            )}
+            {askPin && (
+                <AdminPinPrompt
+                    title={isEs ? 'Mostrar PIN' : 'Show PINs'}
+                    message={isEs ? 'Ingresa tu PIN.' : 'Enter your PIN.'}
+                    confirmLabel={isEs ? 'Mostrar' : 'Show'}
+                    staffList={liveList}
+                    language={language}
+                    selfStaffId={myId}
+                    onConfirm={() => { setAskPin(false); load(); }}
+                    onCancel={() => setAskPin(false)}
+                />
+            )}
+            <AdminPanelInner {...props} staffList={merged} setStaffList={setStaffListAndRefresh} />
+        </>
+    );
 }
 
 function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLocation, onNavigate, hasOnboardingAccess, onSelfRenamed }) {

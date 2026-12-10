@@ -38,6 +38,7 @@ const deleteDoc = (...a) => watchdogWrite(_fsDeleteDoc(...a));
 const getDoc = (...a) => watchdogRead(_fsGetDoc(...a));
 import { LETTER_BODY_EN, LETTER_BODY_ES, letterVars } from './OnboardingOfferLetter';
 import { appendStaffRecord } from '../data/staffDoc';
+import { serverPickFreePin, rosterHasPins } from '../data/pinAuth';
 import { classifyDocFiles, docsWaitingReview, PASSWORD_SETUP_MS, olderVersionLabel } from '../data/staffDocuments';
 import { getPositionTemplate } from '../data/positionTemplates';
 import { normalizeToE164 } from '../data/sms';
@@ -945,9 +946,23 @@ function HireDetail({ hire, isEs, staffName, staffList = [], docOverrides, templ
             const location = hire.location || 'webster';
             const phoneE164 = normalizeToE164(hire.phone);
             const phonePin = pinFromPhone(phoneE164 || hire.phone);
+            // Stage B (2026-12-09): the server picks an unused PIN (it knows
+            // every PIN; once PINs leave the public list this phone can't).
+            // No pass / no connection → the old on-phone pick while the list
+            // still has PINs; after that, ask to sign in again / retry.
+            const myId = (Array.isArray(staffList) ? staffList : []).find(s => s?.name === staffName)?.id;
+            const picked = await serverPickFreePin(myId, phonePin);
+            if (!picked?.pin && !rosterHasPins(staffList)) {
+                toast(picked?.needPin
+                    ? tx('Sign out and back in with your PIN, then try again.', 'Cierra sesión y vuelve a entrar con tu PIN, luego intenta de nuevo.')
+                    : tx("No connection — couldn't pick a PIN. Try again.", 'Sin conexión — no se pudo elegir un PIN. Intenta de nuevo.'),
+                    { kind: 'error' });
+                return;
+            }
+            const serverChanged = !!(picked?.pin && picked.changed);
             const res = await appendStaffRecord({
                 name,
-                preferredPin: phonePin,
+                preferredPin: picked?.pin || phonePin,
                 record: {
                     ...template,
                     role,
@@ -979,7 +994,7 @@ function HireDetail({ hire, isEs, staffName, staffList = [], docOverrides, templ
             } catch {}
             onWriteAudit('hire_added_to_staff', { hireId: hire.id, hireName: name, staffId: res.id });
             toast(
-                phonePin && !res.pinChanged
+                phonePin && !res.pinChanged && !serverChanged
                     ? tx(
                         `${name} added to Staff — PIN: ${res.pin} (last 4 of their phone). Set their permissions in Admin → Staff.`,
                         `${name} agregado al personal — PIN: ${res.pin} (últimos 4 de su teléfono). Ajusta permisos en Admin → Personal.`,

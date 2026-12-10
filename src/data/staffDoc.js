@@ -66,6 +66,16 @@ export function nextStaffRev(data) {
     return cur + 1;
 }
 
+// PINs the server holds, by staff id (stage B, 2026-12-09). Owners load
+// them in Admin (pinAuth.fetchOwnerPins → setKnownPins) so duplicate-PIN
+// checks still work once PINs leave the public list (stage C). Empty for
+// everyone else — their edits never touch PINs.
+let _knownPins = {};
+export function setKnownPins(map) {
+    _knownPins = (map && typeof map === 'object') ? { ...map } : {};
+}
+export function knownPins() { return _knownPins; }
+
 function rosterError(code, detail) {
     const e = new Error(code);
     e.code = code;
@@ -101,6 +111,10 @@ export function applyRosterMutation(data, mutate) {
     const seenIds = new Set();
     const seenNames = new Set();
     const seenPins = new Set();
+    // Stage B/C (2026-12-09): a record may have no PIN in the public list
+    // (stage C keeps PINs on the server) — but a write may never REMOVE a
+    // PIN the server list has (the old stale-state "pin wiped" bug).
+    const prevPinById = new Map(list.map(s => [String(s?.id), String(s?.pin ?? '').trim()]));
     for (const s of nextList) {
         if (!s || typeof s !== 'object') throw rosterError('bad_record');
         const nm = String(s.name || '').trim();
@@ -111,8 +125,13 @@ export function applyRosterMutation(data, mutate) {
         const idKey = String(s.id);
         if (s.id == null || seenIds.has(idKey)) throw rosterError('dup_id', nm);
         seenIds.add(idKey);
-        const pin = String(s.pin ?? '').trim();
-        if (!/^\d{4}$/.test(pin)) throw rosterError('invalid_pin', nm);
+        const ownPin = String(s.pin ?? '').trim();
+        if (ownPin && !/^\d{4}$/.test(ownPin)) throw rosterError('invalid_pin', nm);
+        if (!ownPin && /^\d{4}$/.test(prevPinById.get(idKey) || '')) throw rosterError('invalid_pin', nm);
+        // A NEW person always arrives with a PIN (the server mirror keeps it).
+        if (!ownPin && !prevPinById.has(idKey)) throw rosterError('invalid_pin', nm);
+        const pin = ownPin || String(_knownPins[String(Number(s.id))] ?? '').trim();
+        if (!pin) continue;
         if (seenPins.has(pin)) throw rosterError('dup_pin', nm);
         seenPins.add(pin);
     }
@@ -200,6 +219,7 @@ export async function patchStaffRecordByName(name, patch) {
 // unused one.
 export function assignPin(list, preferred) {
     const used = new Set(list.map(s => String(s?.pin ?? '').trim()));
+    for (const v of Object.values(_knownPins)) used.add(String(v ?? '').trim());
     const pref = String(preferred ?? '').trim();
     if (/^\d{4}$/.test(pref) && !used.has(pref)) return { pin: pref, changed: false };
     let pin;

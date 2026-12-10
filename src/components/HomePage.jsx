@@ -7,9 +7,10 @@ import InstallAppButton from './InstallAppButton';
 import { isSharedDeviceModeEnabled, setSharedDeviceMode, purgeDeviceTokensAllStaff } from '../messaging';
 import useSecretHold from '../data/useSecretHold';
 import { getReliabilityFlag } from '../data/reliabilityFlags';
+import { serverPinCheck, rosterHasPins, localMatches, verifyPin } from '../data/pinAuth';
 import {
     isBiometricAvailable, getEnrolledStaff, wasBiometricDeclined,
-    enableBiometric, tryBiometricLogin, markBiometricDeclined,
+    enableBiometric, tryBiometricLogin, markBiometricDeclined, disableBiometric,
     isNativeBuildOutdated, nativeUpdateUrl,
 } from '../data/biometrics';
 
@@ -92,6 +93,13 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
     };
     const [error, setError] = useState("");
     const [collisionMatches, setCollisionMatches] = useState([]); // multi-staff PIN collision
+    // Server PIN check in flight (stage B, 2026-12-09). The ref blocks a
+    // second submit (auto-submit + Enter/OK) while the first is answering.
+    const [checking, setChecking] = useState(false);
+    const checkingRef = useRef(false);
+    // True when the collision picker came from the server (pick → ask the
+    // server again with the chosen person) vs. the offline local fallback.
+    const collisionFromServerRef = useRef(false);
     const [lockedUntil, setLockedUntil] = useState(() => readLockUntil());
     const [now, setNow] = useState(() => Date.now());
     // Invite-recovery modal — for new hires who lost the /?onboard=TOKEN
@@ -160,7 +168,78 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
     const isLocked = lockedUntil > now;
     const lockSecondsLeft = isLocked ? Math.ceil((lockedUntil - now) / 1000) : 0;
 
-    const handlePinSubmit = () => {
+    const lockFor = (ms) => {
+        const until = Date.now() + ms;
+        writeLockUntil(until);
+        setLockedUntil(until);
+        const secs = Math.max(1, Math.round(ms / 1000));
+        const lockLabel = secs >= 60 ? `${Math.round(secs / 60)} min` : `${secs}s`;
+        setError(isEs ? `Demasiados intentos. Bloqueado por ${lockLabel}.` : `Too many attempts. Locked for ${lockLabel}.`);
+    };
+
+    // Stage B (2026-12-09): the server checks the PIN (functions/pinService.js)
+    // and keeps the lockout. No connection → today's on-phone check while the
+    // list still has PINs, else "No connection" (no attempt burned).
+    const handlePinSubmit = async () => {
+        if (isLocked || checkingRef.current) return;
+        if (!staffListReady) {
+            setError(isEs ? "Conectando… intenta de nuevo en un momento." : "Connecting… try again in a moment.");
+            setPin("");
+            return;
+        }
+        const typed = pin;
+        if (!/^\d{4}$/.test(typed)) return;
+        checkingRef.current = true;
+        setChecking(true);
+        setError("");
+        let res;
+        try {
+            res = await serverPinCheck(typed);
+        } finally {
+            checkingRef.current = false;
+            setChecking(false);
+        }
+        if (res.ok) {
+            writeAttempts(0);
+            writeLockUntil(0);
+            const rec = (staffList || []).find(s => Number(s?.id) === Number(res.staffId));
+            completeLogin(rec?.name || res.name, typed);
+            return;
+        }
+        if (res.reason === 'pick' && Array.isArray(res.choices) && res.choices.length > 1) {
+            collisionFromServerRef.current = true;
+            setCollisionMatches(res.choices.map(c =>
+                (staffList || []).find(s => Number(s?.id) === Number(c.staffId)) || { id: c.staffId, name: c.name }));
+            return;
+        }
+        if (res.reason === 'locked') {
+            lockFor(Number(res.lockedMs) || 30_000);
+            setPin("");
+            return;
+        }
+        if (res.reason === 'wrong_pin') {
+            // Server says tries left before the LAST tier (15); show tries
+            // before the NEXT lock (5 / 10 / 15), like the old screen did.
+            const fails = Math.max(0, 15 - (Number(res.triesLeft) || 0));
+            const nextTier = [5, 10, 15].find(t => t > fails) || 15;
+            const remaining = Math.max(0, nextTier - fails);
+            setError(isEs
+                ? `PIN incorrecto. ${remaining} ${remaining === 1 ? 'intento' : 'intentos'} antes del bloqueo.`
+                : `Incorrect PIN. ${remaining} ${remaining === 1 ? 'try' : 'tries'} before lockout.`);
+            setPin("");
+            return;
+        }
+        // offline / test mode: the on-phone check only when the typed PIN is
+        // on the list — never count a miss we can't actually judge (stage C
+        // lists may hold only a few PINs; review 2026-12-09).
+        if (rosterHasPins(staffList) && localMatches(staffList, typed).length > 0) { localPinSubmit(); return; }
+        setError(isEs ? "Sin conexión. Revisa el Wi-Fi e intenta de nuevo." : "No connection. Check Wi-Fi and try again.");
+        setPin("");
+    };
+
+    // Today's on-phone check — now only the no-connection fallback, and only
+    // while the public list still carries PINs (stage B).
+    const localPinSubmit = () => {
         if (isLocked) return;
         // 2026-06-05 — Android login fix (part 2 of 2). The staff list
         // loads from /config/staff via onSnapshot; until it lands,
@@ -184,7 +263,7 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
         // that drifted to a number or gained whitespace via a migration / manual
         // Firestore edit still matches — otherwise that staffer is silently
         // locked out with no explanation.
-        const matches = staffList.filter(s => String(s.pin ?? '').trim() === pin);
+        const matches = localMatches(staffList, pin);
 
         if (matches.length === 0) {
             // Wrong PIN. Increment attempt counter and maybe lock.
@@ -221,6 +300,7 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
         if (matches.length > 1) {
             // PIN collision — make the user pick which person they are.
             // Don't burn an attempt for this; it's a UI step, not a fail.
+            collisionFromServerRef.current = false;
             setCollisionMatches(matches);
             setError("");
             return;
@@ -233,7 +313,23 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
         completeLogin(matches[0].name, pin);
     };
 
-    const handleCollisionPick = (staff) => {
+    const handleCollisionPick = async (staff) => {
+        if (collisionFromServerRef.current) {
+            if (checkingRef.current) return;
+            checkingRef.current = true;
+            setChecking(true);
+            let res;
+            try { res = await serverPinCheck(pin, { pickStaffId: staff.id }); }
+            finally { checkingRef.current = false; setChecking(false); }
+            if (!res.ok) {
+                setCollisionMatches([]);
+                setPin("");
+                setError(res.reason === 'offline'
+                    ? (isEs ? "Sin conexión. Revisa el Wi-Fi e intenta de nuevo." : "No connection. Check Wi-Fi and try again.")
+                    : (isEs ? "Intenta de nuevo." : "Please try again."));
+                return;
+            }
+        }
         writeAttempts(0);
         writeLockUntil(0);
         setError("");
@@ -284,23 +380,55 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
                 if (!staffListReadyRef.current) {
                     // Staff list still loading — park the win; the effect
                     // below completes login the moment the list arrives.
-                    pendingBioNameRef.current = res.staffName;
+                    pendingBioNameRef.current = { name: res.staffName, pin: res.pin };
                     return;
                 }
-                // Guard: the enrolled person must still be on the staff list
-                // (could've been removed). If gone, forget biometrics + use PIN.
-                const stillThere = (staffListRef.current || []).some(s => s.name === res.staffName);
-                if (stillThere) { onSelectStaff(res.staffName); return; }
+                await finishBiometric(res.staffName, res.pin, staffListRef.current);
             }
         } catch { /* silent → PIN fallback */ }
         finally { setBioBusy(false); }
     };
+    // First sign-in wins (review 2026-12-09): a Face ID check that answers
+    // after a PIN sign-in (or the reverse) must not switch people. Re-arms
+    // after a few seconds in case the app turned the sign-in down and this
+    // screen is still up.
+    const signedInRef = useRef(false);
+    const selectOnce = (name) => {
+        if (signedInRef.current) return;
+        signedInRef.current = true;
+        setTimeout(() => { signedInRef.current = false; }, 5000);
+        onSelectStaff(name);
+    };
+    // Guard: the enrolled person must still be on the staff list (could've
+    // been removed). Stage B (2026-12-09): the PIN saved with Face ID is also
+    // checked by the server — that gives this device its pass, and a PIN an
+    // admin has since changed turns Face ID off (use the new PIN once).
+    // No connection → let them in as before (Face ID already matched).
+    const finishBiometric = async (name, savedPin, list) => {
+        const rec = (list || []).find(s => s.name === name);
+        if (!rec) return;
+        if (!/^\d{4}$/.test(String(savedPin ?? ''))) { selectOnce(name); return; }
+        const v = await verifyPin({ pin: savedPin, staffId: rec.id, staffList: list });
+        if (v === 'wrong') {
+            try { await disableBiometric(); } catch { /* ignore */ }
+            setEnrolledFor(null);
+            setError(isEs
+                ? "Tu PIN cambió. Ingresa tu PIN nuevo para volver a activar Face ID / huella."
+                : "Your PIN changed. Enter your new PIN to turn Face ID / fingerprint back on.");
+            return;
+        }
+        if (v === 'locked') {
+            setError(isEs ? "Demasiados intentos. Intenta más tarde." : "Too many attempts. Try again later.");
+            return;
+        }
+        selectOnce(name);
+    };
     useEffect(() => {
         if (!staffListReady || !pendingBioNameRef.current) return;
-        const name = pendingBioNameRef.current;
+        const { name, pin: savedPin } = pendingBioNameRef.current;
         pendingBioNameRef.current = null;
-        const stillThere = (staffList || []).some(s => s.name === name);
-        if (stillThere) onSelectStaff(name);
+        setBioBusy(true);
+        finishBiometric(name, savedPin, staffList).finally(() => setBioBusy(false));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [staffListReady, staffList]);
 
@@ -311,7 +439,7 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
         if (bio.available && !enrolledFor && !bioDeclined && pinValue) {
             setEnablePrompt({ name, pin: pinValue });
         } else {
-            onSelectStaff(name);
+            selectOnce(name);
         }
     };
     const confirmEnableBio = async () => {
@@ -319,13 +447,13 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
         const { name, pin: p } = enablePrompt;
         setEnablePrompt(null);
         await enableBiometric({ staffName: name, pin: p });
-        onSelectStaff(name);
+        selectOnce(name);
     };
     const skipEnableBio = async () => {
         const name = enablePrompt?.name;
         setEnablePrompt(null);
         await markBiometricDeclined();
-        if (name) onSelectStaff(name);
+        if (name) selectOnce(name);
     };
 
     // On mount: detect biometrics, who this device is enrolled for, and if a
@@ -649,6 +777,7 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
                             {isEs ? "Si no cambia, cierra la app y ábrela de nuevo." : "If this stays, close the app and reopen it."}
                         </p>
                     )}
+                    {checking && !error && <p className="text-dd-text-2 text-xs mb-2">{isEs ? "Verificando…" : "Checking…"}</p>}
                     {error && !isLocked && <p className="text-red-500 text-xs mb-2">{error}</p>}
                     {/* Apple-Liquid-Glass keypad. Each disc uses
                         .glass-keypad-button (frosted white) /

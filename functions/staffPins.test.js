@@ -47,7 +47,7 @@ test("truncated list (many missing at once) holds their PINs", () => {
     assert.strictEqual(r.changed, false);
 });
 
-test("withPrivatePins prefers the private PIN, falls back to list", () => {
-    const out = withPrivatePins([{ id: 1, name: "A", pin: "1111" }, { id: 2, name: "B", pin: "2222" }, { id: 3, name: "C" }], { 1: "9999", 3: "3333" });
-    assert.deepStrictEqual(out.map((s) => s.pin), ["9999", "2222", "3333"]);
+test("withPrivatePins: the list's own PIN wins (newest write); private fills gaps", () => {
+    const out = withPrivatePins([{ id: 1, name: "A", pin: "1111" }, { id: 2, name: "B", pin: " 2222 " }, { id: 3, name: "C" }, { id: 4, name: "D", pin: "" }], { 1: "9999", 3: "3333", 4: "4444" });
+    assert.deepStrictEqual(out.map((s) => s.pin), ["1111", "2222", "3333", "4444"]);
 });
