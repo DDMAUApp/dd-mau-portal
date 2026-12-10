@@ -215,7 +215,10 @@ function UploadCard({ staffId, staffName, byName, language, onSaved }) {
                 {tx('Take a photo of your Hepatitis A vaccination card — the dates fill in automatically.',
                     'Toma una foto de tu tarjeta de vacunación de Hepatitis A — las fechas se llenan automáticamente.')}
             </p>
-            <input ref={fileRef} type="file" accept="image/*,application/pdf" capture="environment" className="hidden" onChange={onFile} />
+            {/* No `capture` (2026-12-10): it forced the camera — phones now offer
+                Take Photo / Photo Library / Files, so a card photo or PDF already
+                on the phone can be picked. */}
+            <input ref={fileRef} type="file" accept="image/*,application/pdf" className="hidden" onChange={onFile} />
             {draft && !pending && !busy && (
                 <div className="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-200">
                     <p className="text-xs font-bold text-amber-800 mb-2">
@@ -237,7 +240,7 @@ function UploadCard({ staffId, staffName, byName, language, onSaved }) {
                 className="glass-button-primary w-full py-3 rounded-xl font-bold text-sm disabled:opacity-60">
                 {busy === 'uploading' ? tx('Uploading…', 'Subiendo…')
                     : busy === 'reading' ? tx('🤖 Reading the card…', '🤖 Leyendo la tarjeta…')
-                    : tx('📷 Take / choose photo', '📷 Tomar / elegir foto')}
+                    : tx('📷 Photo or file', '📷 Foto o archivo')}
             </button>
 
             {extract && pending && (

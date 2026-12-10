@@ -2486,6 +2486,33 @@ function ChatThreadInner({
     // remove the voter from every OTHER option first so they end up
     // with exactly one vote (this single dot-path-list write is
     // atomic; a transaction would be overkill).
+    // Hep A request card (2026-12-10): the staffer picks a date → the card
+    // shows it and a normal reply lands in the thread (so the sender gets
+    // the push). Card answer first; the reply is best-effort.
+    async function handleHepAAnswer(message, dateStr) {
+        if (!message?.id || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return false;
+        const label = hepADateLabel(dateStr, isEs);
+        try {
+            await updateDoc(doc(db, 'chats', chat.id, 'messages', message.id), {
+                'hepA.answer': { date: dateStr, atMs: Date.now(), by: staffName },
+            });
+        } catch (e) {
+            console.warn('hep A answer failed:', e);
+            toast(tx('Could not save — check connection.', 'No se pudo guardar — revisa la conexión.'), { kind: 'error' });
+            return false;
+        }
+        try {
+            await sendMessage({
+                chat, staffName, viewer, staffList,
+                type: 'text',
+                text: tx(`📅 I can get my Hep A shot on ${label}.`, `📅 Puedo ponerme la vacuna de Hepatitis A el ${label}.`),
+                replyTo: { id: message.id, senderName: message.senderName || '', snippet: tx('Hep A vaccine', 'Vacuna de Hepatitis A'), type: 'hepa_request' },
+                forceDeliver: true,
+            });
+        } catch (e) { console.warn('hep A reply failed:', e); }
+        return true;
+    }
+
     async function handleVote(message, optionId) {
         if (!message?.id || !optionId) return;
         const poll = message.poll;
@@ -3250,6 +3277,7 @@ function ChatThreadInner({
                                     onDenyCoverage={() => handleDenyCoverage(msg)}
                                     onWithdrawCoverage={() => handleWithdrawCoverage(msg)}
                                     onVote={(optionId) => handleVote(msg, optionId)}
+                                    onHepAAnswer={(dateStr) => handleHepAAnswer(msg, dateStr)}
                                     onClosePoll={() => handleClosePoll(msg)}
                                     onResolve86={() => handleResolve86(msg)}
                                     onNudge={(targetName) => handleNudge(msg, targetName)}
@@ -3629,7 +3657,7 @@ function MessageBubbleInner({
     onClaimCoverage, onApproveCoverage, onDenyCoverage, onWithdrawCoverage,
     onVote, onClosePoll, onResolve86, onNudge, onNudgeAll, onSmsNudge, staffList,
     editing, onStartEdit, onCancelEdit, onSaveEdit,
-    onJumpToReply,
+    onJumpToReply, onHepAAnswer,
 }) {
     const tx = (en, es) => (isEs ? es : en);
     const [showActions, setShowActions] = useState(false);  // long-press menu
@@ -3852,6 +3880,14 @@ function MessageBubbleInner({
                         onStartEdit={onStartEdit}
                     />
                 )}
+            </div>
+        );
+    }
+    if (message.type === 'hepa_request') {
+        return (
+            <div id={`msg-${message.id}`} className={`relative my-2 transition ${highlighted ? 'ring-2 ring-amber-400 rounded-2xl' : ''}`}>
+                <HepARequestCard message={message} isEs={isEs} staffName={staffName} onAnswer={onHepAAnswer} />
+                {reactionsRow}
             </div>
         );
     }
@@ -4190,6 +4226,8 @@ function msgFieldsEqual(a, b) {
     // linkedTaskId; without this the memo kept the chip hidden after
     // "Make task" until some other field changed.
     if ((a.linkedTaskId || '') !== (b.linkedTaskId || '')) return false;
+    // Hep A card: the picked date lands as an update on the message.
+    if ((a.hepA?.answer?.date || '') !== (b.hepA?.answer?.date || '')) return false;
     // 2026-09-25 — media fields. The server's video transcode (and the
     // poster) land as an UPDATE on the message; without these the bubble
     // kept its blank/old tile until some unrelated field changed.
@@ -5716,6 +5754,91 @@ function PhotoIssueCard({ message, chat, isEs, isManager, staffName, viewer, tar
 // date (AdminPanel → Training assignments); tapping "Open lesson" parks the
 // module id + navigates to the Training tab (trainingDeepLink.js). The
 // message also carries `text` so older clients render a plain bubble.
+function hepADateLabel(dateStr, isEs) {
+    try {
+        return new Date(String(dateStr) + 'T12:00:00').toLocaleDateString(isEs ? 'es' : 'en', { weekday: 'short', month: 'short', day: 'numeric' });
+    } catch { return String(dateStr || ''); }
+}
+
+// "When can you get your Hep A shot?" (2026-12-10). Recipient (hepA.forStaff)
+// gets Pick a date + "I already have it" (→ Health page upload); everyone
+// else sees the question and the answer once picked.
+export function HepARequestCard({ message, isEs, staffName, onAnswer }) {
+    const tx = (en, es) => isEs ? es : en;
+    const h = message.hepA || {};
+    const first = String(h.firstName || '').trim();
+    const isRecipient = !!staffName && staffName === h.forStaff;
+    const answer = h.answer && /^\d{4}-\d{2}-\d{2}$/.test(String(h.answer.date || '')) ? h.answer : null;
+    const [picking, setPicking] = useState(false);
+    const [date, setDate] = useState('');
+    const [busy, setBusy] = useState(false);
+    const busyRef = useRef(false);
+    const today = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
+    const due = h.kind === 'due';
+    const send = async () => {
+        if (busyRef.current || !date || !onAnswer) return;
+        busyRef.current = true; setBusy(true);
+        try { if (await onAnswer(date)) setPicking(false); }
+        finally { busyRef.current = false; setBusy(false); }
+    };
+    const openHealth = () => {
+        try { window.dispatchEvent(new CustomEvent('ddmau:navigate', { detail: { tab: 'healthdept' } })); } catch { /* noop */ }
+    };
+    return (
+        <div className="rounded-xl overflow-hidden border-2 border-sky-300 bg-sky-50/50 shadow-card">
+            <div className="px-4 py-2 border-b flex items-center gap-2 bg-sky-200/50 border-sky-300">
+                <span className="text-base">💉</span>
+                <span className="text-[11px] font-black uppercase tracking-widest flex-1 text-sky-900">
+                    {tx('Hep A vaccine', 'Vacuna de Hepatitis A')}
+                </span>
+            </div>
+            <div className="px-4 py-3">
+                <div className="text-sm text-dd-text">
+                    {tx(`Hi${first ? ' ' + first : ''}! 👋 `, `¡Hola${first ? ' ' + first : ''}! 👋 `)}
+                    {due
+                        ? tx(`Your 2nd Hep A shot was due ${hepADateLabel(h.dueOn, false)} (6 months after your first one on ${hepADateLabel(h.shot1, false)}).`,
+                            `Tu 2.ª dosis de Hepatitis A vencía el ${hepADateLabel(h.dueOn, true)} (6 meses después de la primera, el ${hepADateLabel(h.shot1, true)}).`)
+                        : tx("We don't have a Hep A vaccine on file for you yet. The health department requires it for everyone who works with food.",
+                            'Todavía no tenemos registrada tu vacuna de Hepatitis A. El departamento de salud la exige para todos los que trabajan con comida.')}
+                </div>
+                <div className="text-sm font-black text-dd-text mt-2">
+                    {due ? tx('When can you get it?', '¿Cuándo puedes ponértela?') : tx('When can you get your shot?', '¿Cuándo puedes ponerte la vacuna?')}
+                </div>
+                {answer && !picking && (
+                    <div className="mt-3 rounded-lg bg-emerald-100 border border-emerald-300 px-3 py-2 text-sm font-bold text-emerald-900">
+                        📅 {isRecipient ? tx('You said: ', 'Dijiste: ') : tx('Plans to get it on ', 'Planea ponérsela el ')}{hepADateLabel(answer.date, isEs)}
+                    </div>
+                )}
+                {!isRecipient && !answer && (
+                    <div className="mt-2 text-xs text-dd-text-2">{tx('Waiting for an answer.', 'Esperando respuesta.')}</div>
+                )}
+                {isRecipient && picking && (
+                    <div className="mt-3 flex gap-2 items-center">
+                        <input type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)}
+                            className="flex-1 min-w-0 rounded-lg border border-sky-300 bg-white px-2 py-2 text-sm" />
+                        <button type="button" onClick={send} disabled={!date || busy}
+                            className={`px-4 py-2 rounded-lg text-sm font-black text-white ${date && !busy ? 'bg-sky-700 hover:bg-sky-800' : 'bg-gray-300'}`}>
+                            {busy ? '…' : tx('Send', 'Enviar')}
+                        </button>
+                    </div>
+                )}
+                {isRecipient && !picking && (
+                    <div className="mt-3 flex flex-col gap-2">
+                        <button type="button" onClick={() => { setDate(answer?.date || ''); setPicking(true); }}
+                            className="w-full py-2.5 rounded-xl bg-sky-700 text-white text-sm font-black hover:bg-sky-800 active:scale-[0.99] transition">
+                            {answer ? tx('📅 Change date', '📅 Cambiar fecha') : tx('📅 Pick a date', '📅 Elegir fecha')}
+                        </button>
+                        <button type="button" onClick={openHealth}
+                            className="w-full py-2.5 rounded-xl bg-white border-2 border-emerald-600 text-emerald-800 text-sm font-black hover:bg-emerald-50 active:scale-[0.99] transition">
+                            {due ? tx('✅ I already got it — upload it', '✅ Ya me la puse — subirla') : tx('✅ I already have it — upload it', '✅ Ya la tengo — subirla')}
+                        </button>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
 function TrainingAssignmentCard({ message, isEs }) {
     const tx = (en, es) => isEs ? es : en;
     const tr = message.training || {};
