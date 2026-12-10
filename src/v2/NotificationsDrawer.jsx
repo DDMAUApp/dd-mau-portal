@@ -129,7 +129,7 @@ const KIND_META = {
 
 // Family-prefix fallback for unknown variants in the same group.
 // e.g. a future 'shift_swapped_back' still gets the calendar icon.
-function metaForKind(t) {
+export function metaForKind(t) {
     if (!t) return KIND_META.default;
     if (KIND_META[t]) return KIND_META[t];
     if (t.startsWith('shift_'))     return { icon: '📅', tone: 'bg-dd-bg text-dd-text-2' };
@@ -145,7 +145,7 @@ function metaForKind(t) {
 // Infer where to navigate on tap when the notification doc didn't carry
 // an explicit `deepLink`. This lets old notifications (and writer sites
 // that forgot to set deepLink) still route to the right tab.
-function deepLinkFor(item) {
+export function deepLinkFor(item) {
     if (item.deepLink) return item.deepLink;
     const t = item.type || item.kind || '';
     if (t.startsWith('shift_') || t.startsWith('pto_') || t.startsWith('swap_')) return 'schedule';

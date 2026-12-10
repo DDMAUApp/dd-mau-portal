@@ -72,6 +72,7 @@ import ModalPortal from './ModalPortal';
 // chat's "leave thread / leave chat" flow — see the back-handler
 // useEffect below.
 import { setStatusBarStyle, pushBackHandler } from '../capacitor-bridge';
+import { setOpenChatId } from '../data/openChat';
 
 // Lazy children. Andrew 2026-05-23: use the explicit `.then(m =>
 // ({ default: m.default }))` form instead of bare `lazy(() =>
@@ -695,6 +696,8 @@ export default function ChatCenter({
     // defeat ChatThread's memo — audit N4).
     const activeChatIdRef = useRef(null);
     useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
+    // In-app banner skips the thread that's on screen (2026-12-10).
+    useEffect(() => { setOpenChatId(activeChatId); return () => setOpenChatId(null); }, [activeChatId]);
     // When the user lands here from the cross-chat search, we pass this
     // through to ChatThread which scrolls + highlights the message. The
     // id is one-shot — ChatThread clears the highlight after a brief

@@ -23,6 +23,7 @@ import Header from './Header';
 import MobileBottomNav from './MobileBottomNav';
 import AnnouncementPopup from '../components/AnnouncementPopup';
 import NotificationsDrawer from './NotificationsDrawer';
+import InAppNotificationBanner from './InAppNotificationBanner';
 import { AppDataProvider } from './AppDataContext';
 
 export default function AppShellV2({
@@ -152,6 +153,10 @@ export default function AppShellV2({
                 open with any unacked announcement whose audience matches
                 them. Mounted here so every logged-in surface gets it. */}
             <AnnouncementPopup staffName={staffName} staffList={staffList} language={language} />
+
+            {/* In-app pop-up for new chat messages / notifications while
+                the app is open (2026-12-10). Same tap target as the bell. */}
+            <InAppNotificationBanner language={language} onNavigate={(tab) => onNavigate?.(tab)} />
 
             {/* Mobile bottom nav — fixed, hidden on md+ */}
             <MobileBottomNav

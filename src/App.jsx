@@ -1470,7 +1470,10 @@ export default function App() {
                         // while the app is open. Closed-app pushes use the
                         // OS default sound (SW can't play audio).
                         playKitchenBell();
-                        {
+                        // 2026-12-10: while the app is on screen the in-app
+                        // banner (InAppNotificationBanner) shows it — an OS
+                        // notification on top would be a duplicate.
+                        if (typeof document === 'undefined' || document.visibilityState !== 'visible') {
                             // showLocalNotification handles the permission gate
                             // AND falls back to the service worker: on Android
                             // the page-context constructor throws, and the old
