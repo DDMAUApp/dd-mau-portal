@@ -5769,7 +5769,6 @@ export function HepARequestCard({ message, isEs, staffName, onAnswer }) {
     const first = String(h.firstName || '').trim();
     const isRecipient = !!staffName && staffName === h.forStaff;
     const answer = h.answer && /^\d{4}-\d{2}-\d{2}$/.test(String(h.answer.date || '')) ? h.answer : null;
-    const [picking, setPicking] = useState(false);
     const [date, setDate] = useState('');
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
@@ -5778,7 +5777,7 @@ export function HepARequestCard({ message, isEs, staffName, onAnswer }) {
     const send = async () => {
         if (busyRef.current || !date || !onAnswer) return;
         busyRef.current = true; setBusy(true);
-        try { if (await onAnswer(date)) setPicking(false); }
+        try { if (await onAnswer(date)) setDate(''); }
         finally { busyRef.current = false; setBusy(false); }
     };
     const openHealth = () => {
@@ -5804,7 +5803,7 @@ export function HepARequestCard({ message, isEs, staffName, onAnswer }) {
                 <div className="text-sm font-black text-dd-text mt-2">
                     {due ? tx('When can you get it?', '¿Cuándo puedes ponértela?') : tx('When can you get your shot?', '¿Cuándo puedes ponerte la vacuna?')}
                 </div>
-                {answer && !picking && (
+                {answer && !date && (
                     <div className="mt-3 rounded-lg bg-emerald-100 border border-emerald-300 px-3 py-2 text-sm font-bold text-emerald-900">
                         📅 {isRecipient ? tx('You said: ', 'Dijiste: ') : tx('Plans to get it on ', 'Planea ponérsela el ')}{hepADateLabel(answer.date, isEs)}
                     </div>
@@ -5812,22 +5811,29 @@ export function HepARequestCard({ message, isEs, staffName, onAnswer }) {
                 {!isRecipient && !answer && (
                     <div className="mt-2 text-xs text-dd-text-2">{tx('Waiting for an answer.', 'Esperando respuesta.')}</div>
                 )}
-                {isRecipient && picking && (
-                    <div className="mt-3 flex gap-2 items-center">
-                        <input type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)}
-                            className="flex-1 min-w-0 rounded-lg border border-sky-300 bg-white px-2 py-2 text-sm" />
-                        <button type="button" onClick={send} disabled={!date || busy}
-                            className={`px-4 py-2 rounded-lg text-sm font-black text-white ${date && !busy ? 'bg-sky-700 hover:bg-sky-800' : 'bg-gray-300'}`}>
-                            {busy ? '…' : tx('Send', 'Enviar')}
-                        </button>
-                    </div>
-                )}
-                {isRecipient && !picking && (
+                {isRecipient && (
                     <div className="mt-3 flex flex-col gap-2">
-                        <button type="button" onClick={() => { setDate(answer?.date || ''); setPicking(true); }}
-                            className="w-full py-2.5 rounded-xl bg-sky-700 text-white text-sm font-black hover:bg-sky-800 active:scale-[0.99] transition">
-                            {answer ? tx('📅 Change date', '📅 Cambiar fecha') : tx('📅 Pick a date', '📅 Elegir fecha')}
-                        </button>
+                        {/* The button IS the date field (transparent on top), so a
+                            tap opens the phone's own date wheel. An empty
+                            <input type=date> on iOS renders blank — the old
+                            reveal-a-field step looked like the button vanished
+                            (Andrew 2026-12-10). */}
+                        <label className="relative block w-full py-2.5 rounded-xl bg-sky-700 text-white text-sm font-black text-center hover:bg-sky-800 cursor-pointer">
+                            {date
+                                ? `📅 ${hepADateLabel(date, isEs)} — ${tx('tap to change', 'toca para cambiar')}`
+                                : (answer ? tx('📅 Change date', '📅 Cambiar fecha') : tx('📅 Pick a date', '📅 Elegir fecha'))}
+                            <input type="date" min={today} value={date}
+                                aria-label={tx('Pick a date', 'Elegir fecha')}
+                                onChange={(e) => setDate(e.target.value)}
+                                onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch { /* iOS opens it natively */ } }}
+                                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+                        </label>
+                        {date && (
+                            <button type="button" onClick={send} disabled={busy}
+                                className={`w-full py-2.5 rounded-xl text-sm font-black text-white ${busy ? 'bg-gray-300' : 'bg-emerald-700 hover:bg-emerald-800'}`}>
+                                {busy ? '…' : tx('Send this date', 'Enviar esta fecha')}
+                            </button>
+                        )}
                         <button type="button" onClick={openHealth}
                             className="w-full py-2.5 rounded-xl bg-white border-2 border-emerald-600 text-emerald-800 text-sm font-black hover:bg-emerald-50 active:scale-[0.99] transition">
                             {due ? tx('✅ I already got it — upload it', '✅ Ya me la puse — subirla') : tx('✅ I already have it — upload it', '✅ Ya la tengo — subirla')}

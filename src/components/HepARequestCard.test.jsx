@@ -13,10 +13,11 @@ describe('HepARequestCard', () => {
         expect(screen.getByText(/don't have a Hep A vaccine on file/)).toBeTruthy();
         fireEvent.click(screen.getByText('✅ I already have it — upload it'));
         expect(nav).toHaveBeenCalledWith('healthdept');
-        fireEvent.click(screen.getByText('📅 Pick a date'));
+        expect(screen.getByText('📅 Pick a date')).toBeTruthy();
         const input = document.querySelector('input[type="date"]');
         fireEvent.change(input, { target: { value: '2030-01-15' } });
-        fireEvent.click(screen.getByText('Send'));
+        expect(screen.getByText(/tap to change/)).toBeTruthy();
+        fireEvent.click(screen.getByText('Send this date'));
         await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('2030-01-15'));
     });
     it('sender sees the answer, no buttons; Spanish + due wording', () => {
