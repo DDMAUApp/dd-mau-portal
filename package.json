@@ -1,7 +1,7 @@
 {
   "name": "dd-mau-portal",
   "private": true,
-  "version": "1.0.545",
+  "version": "1.0.546",
   "type": "module",
   "scripts": {
     "dev": "vite",
