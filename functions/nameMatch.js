@@ -32,7 +32,11 @@ function looseRule(toastWords, appWords) {
 }
 
 // Returns Map(toastName → appName) for every Toast name that pairs up.
-function buildNameMatcher(toastNames, appNames) {
+// `manual` (optional, Admin → POS match, 2026-12-11): Map or object of
+// foldName(toastName) → appName (an owner's link — always wins, even to
+// someone not in appNames) or null ("not this person / not staff" — never
+// matched, not even exactly). Manual links are decided before any rule runs.
+function buildNameMatcher(toastNames, appNames, manual = null) {
     const apps = [];
     const seenApp = new Set();
     for (const n of appNames || []) {
@@ -45,9 +49,14 @@ function buildNameMatcher(toastNames, appNames) {
     const out = new Map();
     const pending = [];
     const claimed = new Set();
+    const man = manual instanceof Map ? manual : new Map(Object.entries(manual || {}));
+    // A manually linked app person is taken: no loose rule may hand them a
+    // second Toast name.
+    for (const v of man.values()) if (v) claimed.add(v);
     for (const t of new Set(toastNames || [])) {
         const f = foldName(t);
         if (!f) continue;
+        if (man.has(f)) { const v = man.get(f); if (v) out.set(t, v); continue; }
         if (exact.has(f)) { out.set(t, exact.get(f)); claimed.add(exact.get(f)); continue; }
         pending.push({ name: t, words: f.split(' ') });
     }

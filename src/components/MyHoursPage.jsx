@@ -16,6 +16,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Clock, AlertTriangle, ChevronRight, Coffee } from 'lucide-react';
 import ModalPortal from './ModalPortal';
+import { subscribePosLinks } from '../data/posLinks';
 import { toast } from '../toast';
 import {
     subscribeMyTimecards, myTimecardKeys, cardHours, submitTimecardDispute,
@@ -53,7 +54,10 @@ function toDateStrLocal(d) {
 
 export default function MyHoursPage({ staffName, staffList, language }) {
     // Toast may know me by a shorter name (first + last only) — read those cards too.
-    const keysStr = useMemo(() => myTimecardKeys(staffName, staffList).join('|'), [staffName, staffList]);
+    // Owner-set POS links (Admin → POS match) — null until read / on error.
+    const [posLinks, setPosLinks] = useState(null);
+    useEffect(() => subscribePosLinks((l) => { if (l) setPosLinks(l); }), []);
+    const keysStr = useMemo(() => myTimecardKeys(staffName, staffList, posLinks).join('|'), [staffName, staffList, posLinks]);
     const isEs = language === 'es';
     const tx = (en, es) => (isEs ? es : en);
     const [cards, setCards] = useState(null);      // null = loading

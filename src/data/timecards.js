@@ -33,13 +33,28 @@ export function normName(s) {
 // nameMatch.js: same first AND last name, middle names ignored, accents
 // ignored — and never guess when someone else could be meant. Returns the
 // /timecards staffKeys to read for this person (exact key always first).
-export function myTimecardKeys(staffName, staffList = []) {
+// `links` (optional) = config/pos_links .links (Admin → POS match): an
+// owner's link to me adds that Toast name; a link of a name to someone else,
+// or "not staff", removes it from my first + last guesses.
+export function myTimecardKeys(staffName, staffList = [], links = null) {
     const exact = normName(staffName);
     if (!exact) return [];
     const keys = [exact];
+    const me = (staffList || []).find((s) => s && normName(s.name) === exact);
+    const manual = new Map();   // fold → true (mine) | false (someone else / not staff)
+    for (const [fold, l] of Object.entries(links || {})) {
+        if (!l || typeof l !== 'object') continue;
+        const mine = !!me && l.staffId !== null && l.staffId !== undefined && String(l.staffId) === String(me.id);
+        manual.set(fold, mine);
+        if (mine && l.toastName) {
+            const k = normName(l.toastName);
+            if (k && !keys.includes(k)) keys.push(k);
+        }
+    }
+    const guess = (k) => !manual.has(foldName(k)) || manual.get(foldName(k));
     const raw = exact.split(' ');
     const fold = foldName(staffName).split(' ').filter(Boolean);
-    if (raw.length < 2 || fold.length < 2) return keys;
+    if (raw.length < 2 || fold.length < 2) return keys.slice(0, 10);
     const myFirstLast = `${fold[0]} ${fold[fold.length - 1]}`;
     const others = (staffList || []).map((s) => s?.name).filter((n) => n && normName(n) !== exact);
     // Another app person with the same first + last name → can't tell whose
@@ -48,12 +63,12 @@ export function myTimecardKeys(staffName, staffList = []) {
         const w = foldName(n).split(' ').filter(Boolean);
         return w.length >= 2 && `${w[0]} ${w[w.length - 1]}` === myFirstLast;
     });
-    if (sameFirstLast) return keys;
+    if (sameFirstLast) return keys.slice(0, 10);
     const takenByOthers = new Set(others.flatMap((n) => [normName(n), foldName(n)]));
     for (const k of [`${raw[0]} ${raw[raw.length - 1]}`, fold.join(' '), myFirstLast]) {
-        if (k && !keys.includes(k) && !takenByOthers.has(k)) keys.push(k);
+        if (k && !keys.includes(k) && !takenByOthers.has(k) && guess(k)) keys.push(k);
     }
-    return keys;
+    return keys.slice(0, 10);
 }
 
 /**

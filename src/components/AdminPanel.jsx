@@ -63,6 +63,7 @@ import AdminHub, { AdminToolHeader } from './AdminHub';
 import StaffUsageAudit from './StaffUsageAudit';
 import TestActivityLog from './TestActivityLog';
 import CateringSettings from './CateringSettings';
+import PosStaffMatch from './PosStaffMatch';
 import TrainingAssignmentsPanel from './TrainingAssignmentsPanel';
 import TimecardDisputesPanel from './TimecardDisputesPanel';
 import TesterRequestsPanel from './TesterRequestsPanel';
@@ -2601,6 +2602,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
             const TOOL_META = {
                 staff:            { emoji: '👥', tint: 'tint-green',  label: hubTx('Staff list', 'Personal') },
                 usage:            { emoji: '📊', tint: 'tint-teal',   label: hubTx('App usage', 'Uso app') },
+                posmatch:         { emoji: '🧾', tint: 'tint-amber',  label: hubTx('POS match', 'POS ↔ personal') },
                 trainingassign:   { emoji: '🎓', tint: 'tint-green',  label: hubTx('Training', 'Capacitación') },
                 offsite:          { emoji: '🚐', tint: 'tint-purple', label: hubTx('Off-site', 'Fuera') },
                 testers:          { emoji: '🤖', tint: 'tint-green',  label: hubTx('Android testers', 'Probadores Android'), badge: testerPendingCount },
@@ -2638,7 +2640,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
             // keep the exact same gates their sections had.
             const hubGroups = [
                 { id: 'g-staff',    emoji: '👥', title: hubTx('Staff', 'Personal'),
-                    tools: ['staff', 'usage', 'testers', 'testactivity', 'trainingassign', 'offsite', 'deleted'] },
+                    tools: ['staff', 'posmatch', 'usage', 'testers', 'testactivity', 'trainingassign', 'offsite', 'deleted'] },
                 { id: 'g-tasks',    emoji: '📋', title: hubTx('Tasks', 'Tareas'),
                     tools: ['taskplanner', 'todos', 'timecards', 'maintenance'] },
                 { id: 'g-money',    emoji: '💰', title: hubTx('Money', 'Dinero'),
@@ -2774,6 +2776,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                         lock-screen Install app sheet (/tester_requests). */}
                     {show('testers') && <TesterRequestsPanel language={language} staffName={staffName} />}
                     {show('catering') && <CateringSettings language={language} staffList={staffList} staffName={staffName} />}
+                    {show('posmatch') && <PosStaffMatch language={language} staffList={staffList} staffName={staffName} />}
                     {show('usage') && <StaffUsageAudit
                         staffList={staffList}
                         language={language}

@@ -153,6 +153,30 @@ function classify(clockInMs, startMs) {
 
 // Load today's published shifts grouped by normalized name (optionally scoped
 // to a location). Returns Map<normName, shift[]>.
+// Owner-set POS links (Admin → POS match, 2026-12-11): Map(foldName(toast
+// name) → current app name | null). Links point at staff IDs; resolved
+// against config/staff so renames keep working. Never throws — a failed read
+// just means the normal name rules (old behaviour).
+async function loadPosManual(db) {
+    try {
+        const [linksSnap, staffSnap] = await Promise.all([
+            db.doc("config/pos_links").get(), db.doc("config/staff").get()]);
+        const links = (linksSnap.exists && linksSnap.data() && linksSnap.data().links) || {};
+        const byId = new Map(((staffSnap.data() && staffSnap.data().list) || []).map(s => [String(s.id), s.name]));
+        const out = new Map();
+        for (const [fold, l] of Object.entries(links)) {
+            if (!l || typeof l !== "object") continue;
+            if (l.staffId === null || l.staffId === undefined) { out.set(fold, null); continue; }
+            const name = byId.get(String(l.staffId));
+            if (name) out.set(fold, name);
+        }
+        return out;
+    } catch (e) {
+        console.warn("pos_links read failed (using name rules only):", e && e.message || e);
+        return new Map();
+    }
+}
+
 async function todaysShiftsByName(db, dateKey, location) {
     const snap = await db.collection("shifts")
         .where("date", "==", dateKey)
@@ -248,6 +272,7 @@ async function recordClockedInAttendance(location, before, after) {
     const toSchedule = buildNameMatcher(
         toProcess.map(e => e && e.employeeName).filter(Boolean),
         [...byName.values()].map(list => list[0].staffName),
+        await loadPosManual(db),
     );
     const candidates = [];
     for (const e of toProcess) {
@@ -348,7 +373,7 @@ async function markNoShows(dateKey) {
     try {
         const shiftNames = [];
         shiftsSnap.forEach(doc => { const n = doc.data() && doc.data().staffName; if (n) shiftNames.push(n); });
-        for (const sched of buildNameMatcher([...workedNames], shiftNames).values()) clockedKeys.add(normName(sched));
+        for (const sched of buildNameMatcher([...workedNames], shiftNames, await loadPosManual(db)).values()) clockedKeys.add(normName(sched));
     } catch (e) { console.warn("markNoShows: name matching skipped:", e?.message || e); }
     let wrote = 0;
     const batch = db.batch();
@@ -691,6 +716,7 @@ module.exports = {
     normName, ctDateKey, shiftStartMs, pickBestShift, classify,
     recordClockedInAttendance, markNoShows, recordCompletedSessions,
     recordDurableTimecards,
+    loadPosManual,
     // test seams (2026-09-08)
     planCompletedSessions, saneSession, beforeIsStale, sameCtDay, mergeBreaks, MAX_SESSION_HOURS,
 };

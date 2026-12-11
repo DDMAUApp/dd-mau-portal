@@ -46,6 +46,7 @@ import {
 import { toast } from '../toast';
 import ModalPortal from './ModalPortal';
 import { buildNameMatcher } from '../data/nameMatch';
+import { subscribePosLinks, resolvePosLinks } from '../data/posLinks';
 
 // Lazy — the attendance/clock-in history (the same one in Admin) only loads
 // when an admin/manager taps the "History" button in this panel.
@@ -761,10 +762,15 @@ export default function ClockedInPanel({
     // Toast name → schedule name. Toast often has a shorter name than the
     // app ("Rodrigo Pineros" vs "Rodrigo Howard Quiroga Piñeros") — see
     // data/nameMatch.js. Unmatched names fall back to the plain compare.
+    // Owner-set links (Admin → POS match) win over the name rules.
+    const [posLinks, setPosLinks] = useState(null);
+    useEffect(() => subscribePosLinks((l) => { if (l) setPosLinks(l); }), []);
+    const posManual = useMemo(() => resolvePosLinks(posLinks, staffList), [posLinks, staffList]);
     const toastToSchedule = useMemo(() => buildNameMatcher(
         combined.entries.map(e => e.employeeName),
         [...todaysShiftsByName.values()].map(list => list[0].staffName),
-    ), [combined.entries, todaysShiftsByName]);
+        posManual,
+    ), [combined.entries, todaysShiftsByName, posManual]);
 
     const fedEntries = useMemo(() => {
         const out = [];

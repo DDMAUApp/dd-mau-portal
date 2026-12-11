@@ -36,3 +36,21 @@ describe('myTimecardKeys (Toast first + last name)', () => {
         expect(k).not.toContain('queinfanly');
     });
 });
+
+describe('myTimecardKeys with POS links (Admin → POS match)', () => {
+    const list = [{ id: 7, name: 'Paige Irvin' }, { id: 8, name: 'Jacinto morales esteban' }];
+    it('an owner link to me adds that Toast name', () => {
+        expect(myTimecardKeys('Paige Irvin', list, { 'paige irvine': { toastName: 'Paige Irvine', staffId: 7 } }))
+            .toEqual(['paige irvin', 'paige irvine']);
+    });
+    it('a link of my short name to someone else, or "not staff", removes the guess', () => {
+        expect(myTimecardKeys('Jacinto morales esteban', list, { 'jacinto esteban': { toastName: 'Jacinto Esteban', staffId: 7 } }))
+            .toEqual(['jacinto morales esteban']);
+        expect(myTimecardKeys('Jacinto morales esteban', list, { 'jacinto esteban': { toastName: 'Jacinto Esteban', staffId: null } }))
+            .toEqual(['jacinto morales esteban']);
+    });
+    it('a link to me by string id still counts; links to others never add keys', () => {
+        expect(myTimecardKeys('Paige Irvin', list, { 'p i': { toastName: 'P I', staffId: '7' }, 'x y': { toastName: 'X Y', staffId: 8 } }))
+            .toEqual(['paige irvin', 'p i']);
+    });
+});

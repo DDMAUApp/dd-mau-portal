@@ -56,3 +56,30 @@ describe('both copies are the same code', () => {
         expect(c.slice(c.indexOf('function foldName'))).toBe(s.slice(s.indexOf('function foldName')));
     });
 });
+
+for (const [label, lib] of [['client', client], ['server', server]]) {
+    describe(`buildNameMatcher manual links (${label})`, () => {
+        it('a manual link wins: Paige Irvine → Paige Irvin', () => {
+            const r = lib.buildNameMatcher(['Paige Irvine'], ['Paige Irvin'], { 'paige irvine': 'Paige Irvin' });
+            expect(r.get('Paige Irvine')).toBe('Paige Irvin');
+        });
+        it('a manual link works with a Map and with accents folded keys', () => {
+            const r = lib.buildNameMatcher(['Liseth Ordoñez'], ['Liz O'], new Map([['liseth ordonez', 'Liz O']]));
+            expect(r.get('Liseth Ordoñez')).toBe('Liz O');
+        });
+        it('a manual "not this person" blocks even an exact or first+last match', () => {
+            const r = lib.buildNameMatcher(['Kenya Gomez', 'Jacinto Esteban'], ['Kenya Gomez', 'Jacinto morales esteban'],
+                { 'kenya gomez': null, 'jacinto esteban': null });
+            expect(r.has('Kenya Gomez')).toBe(false);
+            expect(r.has('Jacinto Esteban')).toBe(false);
+        });
+        it('a manually linked person is not also given a loose match', () => {
+            const r = lib.buildNameMatcher(['Rodrigo Pineros', 'Rod Q'], ['Rodrigo Howard Quiroga Piñeros'], { 'rod q': 'Rodrigo Howard Quiroga Piñeros' });
+            expect(r.get('Rod Q')).toBe('Rodrigo Howard Quiroga Piñeros');
+            expect(r.has('Rodrigo Pineros')).toBe(false);
+        });
+        it('no manual = same as before', () => {
+            expect(lib.buildNameMatcher(['Jacinto Esteban'], ['Jacinto morales esteban']).get('Jacinto Esteban')).toBe('Jacinto morales esteban');
+        });
+    });
+}
