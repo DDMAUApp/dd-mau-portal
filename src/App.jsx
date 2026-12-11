@@ -2815,9 +2815,10 @@ export default function App() {
             if (activeTab === 'needs' && (staffIsAdmin || isManager)) return <PageErrorBoundary tabName="Needs Board" language={language}><NeedsBoard language={language} staffName={staffName} storeLocation={effectiveLocation} /></PageErrorBoundary>;
             if (activeTab === 'catering' && canSeePage(currentStaffRecord, 'catering')) return <PageErrorBoundary tabName="Catering" language={language}><CateringOrder language={language} staffName={staffName} storeLocation={effectiveLocation} /></PageErrorBoundary>;
             // My Hours — ALL staff, strictly self-scoped: the page queries only
-            // the signed-in name's own timecards (staffKey == normName(me));
+            // the signed-in name's own timecards (myTimecardKeys: exact name, or
+            // the same first + last name when nobody else on the roster shares it);
             // there is no prop or UI path to another person's cards.
-            if (activeTab === 'myhours') return <PageErrorBoundary tabName="My Hours" language={language}><MyHoursPage language={language} staffName={staffName} /></PageErrorBoundary>;
+            if (activeTab === 'myhours') return <PageErrorBoundary tabName="My Hours" language={language}><MyHoursPage language={language} staffName={staffName} staffList={staffList} /></PageErrorBoundary>;
             if (activeTab === 'maintenance' && canSeePage(currentStaffRecord, 'maintenance')) return <PageErrorBoundary tabName="Maintenance" language={language}><MaintenanceRequest language={language} staffName={staffName} storeLocation={effectiveLocation} /></PageErrorBoundary>;
             if (activeTab === 'insurance' && canSeePage(currentStaffRecord, 'insurance')) return <PageErrorBoundary tabName="Insurance" language={language}><InsuranceEnrollment language={language} staffName={staffName} staffList={staffList} /></PageErrorBoundary>;
             if (activeTab === 'ai' && canSeePage(currentStaffRecord, 'ai')) return <PageErrorBoundary tabName="AI Assistant" language={language}><AiAssistant language={language} staffName={staffName} storeLocation={effectiveLocation} /></PageErrorBoundary>;

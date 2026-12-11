@@ -21,9 +21,39 @@ import {
     addDoc, updateDoc, doc, serverTimestamp,
 } from 'firebase/firestore';
 import { notifyManagement } from './notify';
+import { foldName } from './nameMatch';
 
 export function normName(s) {
     return String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+// 2026-12-11 (Andrew: Jacinto "can't edit his time cards") — Toast often has
+// a SHORTER name than the app ("Jacinto Esteban" vs "Jacinto morales
+// esteban"), so an exact staffKey join showed an empty My Hours. Same rule as
+// nameMatch.js: same first AND last name, middle names ignored, accents
+// ignored — and never guess when someone else could be meant. Returns the
+// /timecards staffKeys to read for this person (exact key always first).
+export function myTimecardKeys(staffName, staffList = []) {
+    const exact = normName(staffName);
+    if (!exact) return [];
+    const keys = [exact];
+    const raw = exact.split(' ');
+    const fold = foldName(staffName).split(' ').filter(Boolean);
+    if (raw.length < 2 || fold.length < 2) return keys;
+    const myFirstLast = `${fold[0]} ${fold[fold.length - 1]}`;
+    const others = (staffList || []).map((s) => s?.name).filter((n) => n && normName(n) !== exact);
+    // Another app person with the same first + last name → can't tell whose
+    // Toast card a short name is. Exact key only.
+    const sameFirstLast = others.some((n) => {
+        const w = foldName(n).split(' ').filter(Boolean);
+        return w.length >= 2 && `${w[0]} ${w[w.length - 1]}` === myFirstLast;
+    });
+    if (sameFirstLast) return keys;
+    const takenByOthers = new Set(others.flatMap((n) => [normName(n), foldName(n)]));
+    for (const k of [`${raw[0]} ${raw[raw.length - 1]}`, fold.join(' '), myFirstLast]) {
+        if (k && !keys.includes(k) && !takenByOthers.has(k)) keys.push(k);
+    }
+    return keys;
 }
 
 /**
@@ -34,12 +64,12 @@ export function normName(s) {
  * @param {(cards: object[]) => void} cb newest-first
  * @returns {() => void} unsubscribe
  */
-export function subscribeMyTimecards(staffName, sinceDateStr, cb) {
-    const k = normName(staffName);
-    if (!k) { cb([]); return () => {}; }
+export function subscribeMyTimecards(staffName, sinceDateStr, cb, keys = null) {
+    const ks = (Array.isArray(keys) && keys.length ? keys : [normName(staffName)]).filter(Boolean).slice(0, 10);
+    if (!ks.length) { cb([]); return () => {}; }
     const q = query(
         collection(db, 'timecards'),
-        where('staffKey', '==', k),
+        ks.length === 1 ? where('staffKey', '==', ks[0]) : where('staffKey', 'in', ks),
         where('date', '>=', sinceDateStr),
         orderBy('date', 'desc'),
         limit(120),   // ~2 locations × 60 days — plenty for a month view

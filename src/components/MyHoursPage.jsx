@@ -18,7 +18,7 @@ import { Clock, AlertTriangle, ChevronRight, Coffee } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import { toast } from '../toast';
 import {
-    subscribeMyTimecards, cardHours, submitTimecardDispute,
+    subscribeMyTimecards, myTimecardKeys, cardHours, submitTimecardDispute,
 } from '../data/timecards';
 
 const DAY_MS = 86400000;
@@ -51,7 +51,9 @@ function toDateStrLocal(d) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-export default function MyHoursPage({ staffName, language }) {
+export default function MyHoursPage({ staffName, staffList, language }) {
+    // Toast may know me by a shorter name (first + last only) — read those cards too.
+    const keysStr = useMemo(() => myTimecardKeys(staffName, staffList).join('|'), [staffName, staffList]);
     const isEs = language === 'es';
     const tx = (en, es) => (isEs ? es : en);
     const [cards, setCards] = useState(null);      // null = loading
@@ -88,8 +90,8 @@ export default function MyHoursPage({ staffName, language }) {
             if (list.length > 0) {
                 try { localStorage.setItem(CACHE_KEY, JSON.stringify(list)); } catch { /* quota */ }
             }
-        });
-    }, [staffName, sinceStr]);
+        }, keysStr ? keysStr.split('|') : null);
+    }, [staffName, sinceStr, keysStr]);
 
     // A person can have a card at each store the same day (cross-location
     // cover) — merge per DATE for display, keeping both cards for detail.
