@@ -57,6 +57,13 @@ export function buildPosRows(cards, staffList, links) {
     return { rows: out, staffNoPos };
 }
 
+/** Pure: every staff member with the POS names that count as them. */
+export function buildStaffView(rows, staffList) {
+    return [...(staffList || [])].filter((s) => s?.name)
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((s) => ({ id: s.id, name: s.name, pos: (rows || []).filter((r) => r.appName === s.name) }));
+}
+
 const STATUS = {
     none:     { en: 'Needs a match',          es: 'Sin pareja',               cls: 'bg-red-100 text-red-800 border-red-300' },
     auto:     { en: 'Same first + last name', es: 'Mismo nombre y apellido',  cls: 'bg-amber-100 text-amber-900 border-amber-300' },
@@ -92,6 +99,8 @@ export default function PosStaffMatch({ language, staffList, staffName }) {
         [cards, links, staffList]);
     const counts = useMemo(() => rows.reduce((m, r) => { m[r.status] = (m[r.status] || 0) + 1; return m; }, {}), [rows]);
     const shown = rows.filter((r) => filter === 'all' || (filter === 'todo' ? (r.status === 'none' || r.status === 'auto') : false));
+    const staffView = useMemo(() => buildStaffView(rows, staffList), [rows, staffList]);
+    const [staffSearch, setStaffSearch] = useState('');
     const staffSorted = useMemo(() => [...(staffList || [])].filter((s) => s?.name).sort((a, b) => a.name.localeCompare(b.name)), [staffList]);
 
     const save = async (row, value) => {
@@ -105,6 +114,28 @@ export default function PosStaffMatch({ language, staffList, staffName }) {
             console.warn('POS match save failed', e);
             toast(tx('Could not save — check the connection and try again', 'No se pudo guardar — revisa la conexión e intenta de nuevo'));
         } finally { setBusy(null); }
+    };
+
+    // "Who is this POS name?" — the same control in both views.
+    const picker = (r) => {
+        const value = r.link ? (r.link.staffId === null ? NOT_STAFF : String(r.link.staffId)) : '';
+        return (
+            <>
+                <label className="sr-only" htmlFor={`pos-pick-${r.fold}`}>{tx(`Who is ${r.toastName}?`, `¿Quién es ${r.toastName}?`)}</label>
+                <select id={`pos-pick-${r.fold}`} value={value} disabled={busy === r.fold}
+                    onChange={(e) => save(r, e.target.value)}
+                    className="min-h-[40px] flex-1 min-w-[12rem] rounded-lg border border-dd-line bg-white px-2 text-sm">
+                    <option value="">{r.link ? tx('↩ Use the name rules again', '↩ Volver a las reglas de nombre') : tx('Pick who this is…', 'Elige quién es…')}</option>
+                    <option value={NOT_STAFF}>{tx('🚫 Not staff / don’t match', '🚫 No es personal / no emparejar')}</option>
+                    {staffSorted.map((s) => <option key={s.id} value={String(s.id)}>{s.name}</option>)}
+                </select>
+            </>
+        );
+    };
+    // Link one more POS name to this staff member.
+    const addPos = async (staff, fold) => {
+        const r = rows.find((x) => x.fold === fold);
+        if (r) await save(r, String(staff.id));
     };
 
     const fmtDate = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString(isEs ? 'es-US' : 'en-US', { month: 'short', day: 'numeric' }) : '');
@@ -134,6 +165,7 @@ export default function PosStaffMatch({ language, staffList, staffName }) {
                         {[
                             ['todo', tx(`To check (${(counts.none || 0) + (counts.auto || 0)})`, `Por revisar (${(counts.none || 0) + (counts.auto || 0)})`)],
                             ['all', tx(`All (${rows.length})`, `Todos (${rows.length})`)],
+                            ['staff', tx(`By staff (${staffView.length})`, `Por persona (${staffView.length})`)],
                         ].map(([id, label]) => (
                             <button key={id} type="button" role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}
                                 className={`min-h-[36px] px-3 rounded-full border font-bold ${filter === id ? 'bg-dd-green text-white border-dd-green' : 'bg-white text-dd-text border-dd-line'}`}>
@@ -146,16 +178,60 @@ export default function PosStaffMatch({ language, staffList, staffName }) {
                             '"Mismo nombre y apellido" se emparejó solo (sin segundos nombres) — revisa que sea la misma persona. "Sin pareja" no cuenta como nadie hasta que elijas.')}
                     </p>
 
-                    {shown.length === 0 && (
+                    {filter !== 'staff' && shown.length === 0 && (
                         <p className="text-sm text-green-800 bg-green-50 border border-green-200 rounded-lg p-3">
                             {tx('Everyone is matched. ✓', 'Todos están emparejados. ✓')}
                         </p>
                     )}
 
+                    {filter === 'staff' && (
+                        <div className="space-y-2">
+                            <input type="search" value={staffSearch} onChange={(e) => setStaffSearch(e.target.value)}
+                                placeholder={tx('Search staff…', 'Buscar personal…')} aria-label={tx('Search staff', 'Buscar personal')}
+                                className="w-full min-h-[40px] rounded-lg border border-dd-line bg-white px-3 text-sm" />
+                            <ul className="space-y-2">
+                                {staffView.filter((p) => !staffSearch.trim() || foldName(p.name).includes(foldName(staffSearch))).map((p) => (
+                                    <li key={p.id} data-testid={`pos-staff-${p.id}`} className="rounded-lg border border-dd-line bg-white p-3 space-y-2">
+                                        <div className="font-black text-dd-text">👤 {p.name}</div>
+                                        {p.pos.length === 0 && (
+                                            <div className="text-xs text-red-800">{tx('No Toast name counts as this person.', 'Ningún nombre de Toast cuenta como esta persona.')}</div>
+                                        )}
+                                        {p.pos.map((r) => {
+                                            const st = STATUS[r.status];
+                                            return (
+                                                <div key={r.fold} className="rounded-md bg-dd-bg/50 border border-dd-line p-2 space-y-1.5">
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <span className="text-sm font-bold">🧾 {r.toastName}
+                                                            {r.lastDate && <span className="ml-1 text-[11px] font-normal text-dd-text-2">· {tx('last', 'último')} {fmtDate(r.lastDate)}</span>}
+                                                        </span>
+                                                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${st.cls}`}>{isEs ? st.es : st.en}</span>
+                                                    </div>
+                                                    <div className="flex flex-wrap items-center gap-2">{picker(r)}</div>
+                                                </div>
+                                            );
+                                        })}
+                                        <div>
+                                            <label className="sr-only" htmlFor={`pos-add-${p.id}`}>{tx(`Add a Toast name for ${p.name}`, `Agregar nombre de Toast para ${p.name}`)}</label>
+                                            <select id={`pos-add-${p.id}`} value="" disabled={!!busy}
+                                                onChange={(e) => { if (e.target.value) addPos(p, e.target.value); }}
+                                                className="w-full min-h-[40px] rounded-lg border border-dashed border-dd-line bg-white px-2 text-sm text-dd-text-2">
+                                                <option value="">{tx('＋ This person is also / instead Toast name…', '＋ Esta persona también / en cambio es en Toast…')}</option>
+                                                {rows.filter((r) => r.appName !== p.name).map((r) => (
+                                                    <option key={r.fold} value={r.fold}>
+                                                        {r.toastName}{r.appName ? ` (${tx('now', 'ahora')}: ${r.appName})` : r.status === 'notstaff' ? ` (${tx('not staff', 'no es personal')})` : ''}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
+
                     <ul className="space-y-2">
-                        {shown.map((r) => {
+                        {(filter === 'staff' ? [] : shown).map((r) => {
                             const st = STATUS[r.status];
-                            const value = r.link ? (r.link.staffId === null ? NOT_STAFF : String(r.link.staffId)) : '';
                             return (
                                 <li key={r.fold} data-testid={`pos-row-${r.fold}`} className="rounded-lg border border-dd-line bg-white p-3 space-y-2">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -176,14 +252,7 @@ export default function PosStaffMatch({ language, staffList, staffName }) {
                                             : <span className="text-dd-text-2">{r.status === 'notstaff' ? tx('→ not matched to anyone', '→ no se empareja con nadie') : tx('→ nobody in the app', '→ nadie en la app')}</span>}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <label className="sr-only" htmlFor={`pos-pick-${r.fold}`}>{tx(`Who is ${r.toastName}?`, `¿Quién es ${r.toastName}?`)}</label>
-                                        <select id={`pos-pick-${r.fold}`} value={value} disabled={busy === r.fold}
-                                            onChange={(e) => save(r, e.target.value)}
-                                            className="min-h-[40px] flex-1 min-w-[12rem] rounded-lg border border-dd-line bg-white px-2 text-sm">
-                                            <option value="">{r.link ? tx('↩ Use the name rules again', '↩ Volver a las reglas de nombre') : tx('Pick who this is…', 'Elige quién es…')}</option>
-                                            <option value={NOT_STAFF}>{tx('🚫 Not staff / don’t match', '🚫 No es personal / no emparejar')}</option>
-                                            {staffSorted.map((s) => <option key={s.id} value={String(s.id)}>{s.name}</option>)}
-                                        </select>
+                                        {picker(r)}
                                         {r.status === 'auto' && (
                                             <button type="button" disabled={busy === r.fold} onClick={() => save(r, String(r.staffId))}
                                                 className="min-h-[40px] px-3 rounded-lg bg-dd-green text-white text-sm font-bold">
@@ -201,7 +270,7 @@ export default function PosStaffMatch({ language, staffList, staffName }) {
                         })}
                     </ul>
 
-                    <details className="rounded-lg border border-dd-line bg-white p-3">
+                    {filter !== 'staff' && <details className="rounded-lg border border-dd-line bg-white p-3">
                         <summary className="text-sm font-bold text-dd-text cursor-pointer min-h-[32px]">
                             {tx(`Staff with no Toast clock-in in ${POS_MATCH_DAYS} days (${staffNoPos.length})`, `Personal sin marcas en Toast en ${POS_MATCH_DAYS} días (${staffNoPos.length})`)}
                         </summary>
@@ -212,7 +281,7 @@ export default function PosStaffMatch({ language, staffList, staffName }) {
                         <ul className="mt-2 text-sm columns-2 gap-4">
                             {staffNoPos.map((n) => <li key={n}>{n}</li>)}
                         </ul>
-                    </details>
+                    </details>}
                 </>
             )}
         </div>
