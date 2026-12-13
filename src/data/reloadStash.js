@@ -90,7 +90,7 @@ export function planStashRehydrate(stash, { loc, now = Date.now(), wiped = false
             // count that already includes the tap (r3: double count).
             lostIds.push(id);
             const expected = Number(counts[id]);
-            if (Number.isFinite(expected)) lost[id] = { expected, mode: pendingSrc[id] && pendingSrc[id].mode === 'inc' ? 'inc' : 'abs' };
+            if (Number.isFinite(expected)) lost[id] = { expected, mode: (pendingSrc[id] && (pendingSrc[id].mode === 'inc' || pendingSrc[id].mode === 'dec')) ? pendingSrc[id].mode : 'abs' };
             delete counts[id];
             delete countMeta[id];
             continue;
@@ -100,7 +100,7 @@ export function planStashRehydrate(stash, { loc, now = Date.now(), wiped = false
         // Keep the stashed mode: a '+' window that lands beside another
         // device's increment confirms on server >= expected; forcing 'abs'
         // would never confirm it and flag a landed write as a conflict.
-        pending[id] = { expected, ts: now, mode: pendingSrc[id] && pendingSrc[id].mode === 'inc' ? 'inc' : 'abs' };
+        pending[id] = { expected, ts: now, mode: (pendingSrc[id] && (pendingSrc[id].mode === 'inc' || pendingSrc[id].mode === 'dec')) ? pendingSrc[id].mode : 'abs' };
         savingIds.push(id);
     }
     // The last remote-clear marker this device had applied. Seeding it back
@@ -128,7 +128,7 @@ export function resolveLostHolds(lost, serverCounts) {
         if (!Number.isFinite(expected)) continue;
         const server = Number(src[id]);
         const have = Number.isFinite(server) ? server : 0;
-        const landed = h.mode === 'inc' ? have >= expected : have === expected;
+        const landed = h.mode === 'inc' ? have >= expected : h.mode === 'dec' ? have <= expected : have === expected;
         (landed ? landedIds : lostIds).push(id);
     }
     return { landedIds, lostIds };

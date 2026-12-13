@@ -28,8 +28,23 @@ const CHI = 'America/Chicago';
 // × several stamps × every tap. Output is byte-identical (node-verified by
 // the pinned strings in inventoryStamp.test.js).
 const _dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: CHI, year: 'numeric', month: '2-digit', day: '2-digit' });
-const _timeFmt = new Intl.DateTimeFormat('en-US', { timeZone: CHI, hour: 'numeric', minute: '2-digit' });
-const _monthDayFmt = new Intl.DateTimeFormat('en-US', { timeZone: CHI, month: 'short', day: 'numeric' });
+let _timeFmt = new Intl.DateTimeFormat('en-US', { timeZone: CHI, hour: 'numeric', minute: '2-digit' });
+let _monthDayFmt = new Intl.DateTimeFormat('en-US', { timeZone: CHI, month: 'short', day: 'numeric' });
+let _stampLang = 'en';
+/**
+ * Month names in the stamp follow the viewer's language (2026-12-12 review:
+ * always English before). Idempotent; call it with the app language before
+ * rendering stamps. Switching rebuilds the formatters and drops the cache.
+ */
+export function setCountStampLanguage(lang) {
+    const next = lang === 'es' ? 'es' : 'en';
+    if (next === _stampLang) return;
+    _stampLang = next;
+    const loc = next === 'es' ? 'es-MX' : 'en-US';
+    _timeFmt = new Intl.DateTimeFormat(loc, { timeZone: CHI, hour: 'numeric', minute: '2-digit' });
+    _monthDayFmt = new Intl.DateTimeFormat(loc, { timeZone: CHI, month: 'short', day: 'numeric' });
+    _linesMemo = new WeakMap();
+}
 const chiDay = (d) => _dayFmt.format(d);
 const chiTime = (d) => _timeFmt.format(d);
 const chiMonthDay = (d) => _monthDayFmt.format(d);
@@ -212,7 +227,7 @@ function fmtQty(q) {
 // renders between taps, and the output does not depend on `now` (the date is
 // always shown — see formatCountTime), so a per-object cache is exact. Only
 // the default-`now` call path is memoized; an explicit `now` bypasses it.
-const _linesMemo = new WeakMap();
+let _linesMemo = new WeakMap();
 export function formatCountStampLines(meta, now) {
     const useMemo = now === undefined && meta && typeof meta === 'object';
     if (useMemo && _linesMemo.has(meta)) return _linesMemo.get(meta);

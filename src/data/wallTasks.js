@@ -132,6 +132,21 @@ export async function moveWallTask(location, side, fromIdx, toIdx) {
     });
 }
 
+// Move a task one step up (dir -1) or down (+1) by its id, against the LIVE
+// list inside the transaction — an index from the screen can point at a
+// different task once another device has added or removed one. 2026-12-12.
+export async function moveWallTaskById(location, side, itemId, dir) {
+    if (!itemId || !dir) return;
+    await mutateItems(location, side, (items) => {
+        const from = items.findIndex((it) => it.id === itemId);
+        const to = from + (dir < 0 ? -1 : 1);
+        if (from < 0 || to < 0 || to >= items.length) return items;
+        const [moved] = items.splice(from, 1);
+        items.splice(to, 0, moved);
+        return items;
+    });
+}
+
 // Toggle done state. Called from the wall display when a cook taps a card.
 export async function toggleWallTaskDone(location, side, itemId) {
     if (!itemId) return;

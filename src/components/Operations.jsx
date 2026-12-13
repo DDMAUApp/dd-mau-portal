@@ -10,7 +10,7 @@ import {
     getDocsFromServer as _fsGetDocsFromServer,
     updateDoc as _fsUpdateDoc,
     addDoc as _fsAddDoc,
-    writeBatch,
+    writeBatch, waitForPendingWrites,
 } from 'firebase/firestore';
 // 2026-08-11 (full-app audit) — shadow-the-primitives watchdog coverage,
 // same pattern as Schedule.jsx / ChatThread.jsx / AdminPanel.jsx. Operations
@@ -57,7 +57,7 @@ import { t, autoTranslateItem } from '../data/translations';
 import { isAdmin, isAdminId, LOCATION_LABELS, canViewLabor } from '../data/staff';
 import { getLaborStatus, getLaborStatusHint } from '../data/labor';
 import { INVENTORY_CATEGORIES, INVENTORY_LOCATIONS, INVENTORY_VENDORS, normalizeVendor, locationLabel, isDuplicateInventoryName, isDuplicateInCategory } from '../data/inventory';
-import { formatCountStampLines, contributionWrites } from '../data/inventoryStamp';
+import { formatCountStampLines, setCountStampLanguage, contributionWrites } from '../data/inventoryStamp';
 import { planHoldsOnOpen, reconcileCountsDetailed, RELEASE_TIMEOUT_MS, settleIncHolds } from '../data/inventoryReconcile';
 import { createTapCoalescer, DEFAULT_MAX_WAIT_MS } from '../data/inventoryTapCoalescer';
 import { getReliabilityFlag } from '../data/reliabilityFlags';
@@ -109,6 +109,8 @@ const SauceLog           = lazy(() => import('./SauceLog'));
 // SauceLogBohBanner stays eager — it's small (128 lines) and renders
 // inline as a banner above the Tasks list, not behind a sub-tab.
 import SauceLogBohBanner from './SauceLogBohBanner';
+import { rolledSauceRequests } from '../data/sauces';
+import { clampCounts, reuseUnchanged } from '../data/inventoryReconcile';
 // CartPlanView — focused vendor-assignment workflow inside the cart
 // modal. Eager (small file, opened only when Plan is tapped but
 // shouldn't show a loading flash when the manager hits the button
@@ -765,6 +767,8 @@ const AlertMinutes = memo(function AlertMinutes({ type, deadline, fallback, es }
 });
 
 export default function Operations({ language, staffList, staffName, storeLocation, onGoHome }) {
+            // Count stamps' month names follow the viewer's language (idempotent).
+            setCountStampLanguage(language);
             // ── Keep the place + sheet gate (Release B, flag placeRestore) ────
             // Both declared FIRST, above every hook that reads them (TDZ rule, see
             // the vendorCounts note below). savedPlace is read once per mount and
@@ -1037,6 +1041,10 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // (vendorCounts state moved up beside inventory/invCountMeta to avoid a
             // temporal-dead-zone crash in the delivery-cart useMemo — see note there.)
             const [activeTab, setActiveTab] = useState(() => savedPlace?.subTab || "checklist");
+            // The Breaks tab's live feeds (plan, skills, stations) start the first
+            // time the tab is opened, not for every Operations visit. 2026-12-12.
+            const [breaksOpened, setBreaksOpened] = useState(() => activeTab === "breaks");
+            useEffect(() => { if (activeTab === "breaks") setBreaksOpened(true); }, [activeTab]);
             // PERF (2026-07-14, Andrew: "tap the tasks tab, it doesn't load right
             // away — takes too long"). The Tasks (checklist) tab mounts a heavy
             // subtree — ~51 tasks each rendered as a large row, PLUS per-assignee
@@ -1172,7 +1180,9 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     }
                     const d = snap.data() || {};
                     const sauceIds = new Set((d.sauces || []).map(s => s.id));
-                    const reqs = Object.entries(d.requests || {})
+                    // Read as today (yesterday's "tomorrow" = today's) — the
+                    // stored doc only rolls when a device rolls it.
+                    const reqs = Object.entries(rolledSauceRequests(d.requests, d.date))
                         .filter(([id, r]) => r && r.status === 'pending' && sauceIds.has(id));
                     let today = 0, tomorrow = 0, later = 0;
                     for (const [, r] of reqs) {
@@ -1308,6 +1318,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
             const [pricingVendor, setPricingVendor] = useState("sysco"); // "sysco" or "usfoods"
             const [showSaveConfirm, setShowSaveConfirm] = useState(false);
             const [inventorySaving, setInventorySaving] = useState(false);
+            // Mirror for the tap handler: counts are locked while Save & Reset runs
+            // (a tap landing after the reset would re-add the item). 2026-12-12.
+            const inventorySavingRef = useRef(false);
+            const negCountsRef = useRef(new Set());   // ids saved below 0 — see the inventory snapshot
+            useEffect(() => { inventorySavingRef.current = inventorySaving; }, [inventorySaving]);
             // Per-item sync state map: { [itemId]: 'saving' | 'saved' | 'error' }.
             // Drives the small dot rendered next to each inventory item's
             // count chip so users get instant feedback that their tap
@@ -1519,6 +1534,13 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // split the search box uses (invSearchDeferred). Print keeps the
             // live value (equal by the time anyone taps Print).
             const invPersonFilterDeferred = useDeferredValue(invPersonFilter);
+            // Rows tapped while Low only / Counted only / a person filter is on
+            // stay on screen until the filter changes — otherwise a + that
+            // pushes an item past its min made the row vanish and the next tap
+            // hit the item below. 2026-12-12 review.
+            const [invKeepIds, setInvKeepIds] = useState(() => new Set());
+            useEffect(() => { setInvKeepIds(prev => (prev.size ? new Set() : prev)); },
+                [invShowOnlyCounted, invShowOnlyLow, invPersonFilter, invSearch, invViewMode, storeLocation]);
             const invPersonMatches = useCallback((itemId) => {
                 if (!invPersonFilterDeferred) return true;
                 const m = invCountMeta[itemId];
@@ -1664,22 +1686,22 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // Skill stations for the matrix (unique skills, not position slots).
             // Per-side — BOH skills are kitchen-only, FOH skills are front.
             const BOH_SKILL_STATIONS = [
-                { id: "fry", nameEn: "Fry", emoji: "\u{1F35F}" },
-                { id: "pho", nameEn: "Pho", emoji: "\u{1F372}" },
-                { id: "grill", nameEn: "Grill", emoji: "\u{1F525}" },
-                { id: "bao", nameEn: "Bao", emoji: "\u{1F95F}" },
-                { id: "springroll", nameEn: "Spring Roll", emoji: "\u{1F32F}" },
-                { id: "wok", nameEn: "Wok", emoji: "\u{1F958}" },
-                { id: "bowls", nameEn: "Bowls", emoji: "\u{1F957}" },
-                { id: "friedrice", nameEn: "Fried Rice", emoji: "\u{1F373}" },
-                { id: "dish", nameEn: "Dish", emoji: "\u{1F9FD}" },
-                { id: "prep", nameEn: "Prep", emoji: "\u{1F52A}" }
+                { id: "fry", nameEn: "Fry", nameEs: "Freidora", emoji: "\u{1F35F}" },
+                { id: "pho", nameEn: "Pho", nameEs: "Pho", emoji: "\u{1F372}" },
+                { id: "grill", nameEn: "Grill", nameEs: "Parrilla", emoji: "\u{1F525}" },
+                { id: "bao", nameEn: "Bao", nameEs: "Bao", emoji: "\u{1F95F}" },
+                { id: "springroll", nameEn: "Spring Roll", nameEs: "Rollo Primavera", emoji: "\u{1F32F}" },
+                { id: "wok", nameEn: "Wok", nameEs: "Wok", emoji: "\u{1F958}" },
+                { id: "bowls", nameEn: "Bowls", nameEs: "Tazones", emoji: "\u{1F957}" },
+                { id: "friedrice", nameEn: "Fried Rice", nameEs: "Arroz Frito", emoji: "\u{1F373}" },
+                { id: "dish", nameEn: "Dish", nameEs: "Lavaplatos", emoji: "\u{1F9FD}" },
+                { id: "prep", nameEn: "Prep", nameEs: "Prep", emoji: "\u{1F52A}" }
             ];
             const FOH_SKILL_STATIONS = [
-                { id: "cashier", nameEn: "Cashier", emoji: "\u{1F4B0}" },
-                { id: "drinks",  nameEn: "Drinks",  emoji: "\u{1F9CB}" },
-                { id: "expo",    nameEn: "Expo",    emoji: "\u{1F514}" },
-                { id: "service", nameEn: "Service", emoji: "\u{1F91D}" }
+                { id: "cashier", nameEn: "Cashier", nameEs: "Caja", emoji: "\u{1F4B0}" },
+                { id: "drinks",  nameEn: "Drinks",  nameEs: "Bebidas", emoji: "\u{1F9CB}" },
+                { id: "expo",    nameEn: "Expo",    nameEs: "Expo", emoji: "\u{1F514}" },
+                { id: "service", nameEn: "Service", nameEs: "Servicio", emoji: "\u{1F91D}" }
             ];
             // Map position IDs to skill IDs. cashier1/2 → cashier and
             // prep1-4 → prep collapse multi-slot positions to one skill.
@@ -1709,6 +1731,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 BOH: JSON.parse(JSON.stringify(DEFAULT_BOH_STATIONS)),
             }));
             const customStations = customStationsBySide[breakSide];
+            const stationRenameDirtyRef = useRef(false);   // see renameStation
             const setCustomStations = (next) => setCustomStationsBySide((prev) => {
                 const value = typeof next === 'function' ? next(prev[breakSide]) : next;
                 return { ...prev, [breakSide]: value };
@@ -2122,6 +2145,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
 
             // Load skills matrix from Firestore
             useEffect(() => {
+                if (!breaksOpened) return undefined;
                 const unsubMatrix = onSnapshot(doc(db, "config", "skillsMatrix"), (docSnap) => {
                     if (docSnap.exists() && docSnap.data().matrix) {
                         setSkillsMatrix(docSnap.data().matrix);
@@ -2130,7 +2154,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     if (docSnap.exists() || !docSnap.metadata?.fromCache) setSkillsMatrixSeen(true);
                 }, (err) => console.warn('skillsMatrix snapshot error:', err));
                 return () => unsubMatrix();
-            }, []);
+            }, [breaksOpened]);
 
             // Load custom stations from Firestore — one doc per side.
             //
@@ -2140,6 +2164,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // so existing custom BOH stations survive the migration without
             // an explicit data move. FOH is a fresh namespace.
             useEffect(() => {
+                if (!breaksOpened) return undefined;
                 const unsubBOH = onSnapshot(doc(db, "config", "stations_BOH"), (snap) => {
                     if (snap.exists() && Array.isArray(snap.data().stations) && snap.data().stations.length > 0) {
                         setCustomStationsBySide((prev) => ({ ...prev, BOH: snap.data().stations }));
@@ -2158,7 +2183,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     }
                 }, (err) => console.warn('stations_FOH snapshot error:', err));
                 return () => { unsubBOH(); unsubFOH(); };
-            }, []);
+            }, [breaksOpened]);
 
             // ── Vendor match overrides + categories (Firestore-backed) ──
             // First-run migration: if the doc doesn't exist yet, seed it with the
@@ -2566,9 +2591,16 @@ export default function Operations({ language, staffList, staffName, storeLocati
 
             const renameStation = (stationId, newName) => {
                 // Keep a real Spanish name (only follow along if it was never translated). 2026-12-12 review.
+                // Screen only while typing; saved once on blur (it used to write
+                // the whole stations doc on every keystroke). 2026-12-12 review.
                 const updated = customStations.map(s => s.id === stationId ? { ...s, nameEn: newName, nameEs: (!s.nameEs || s.nameEs === s.nameEn) ? newName : s.nameEs } : s);
                 setCustomStations(updated);
-                saveStations(updated);
+                stationRenameDirtyRef.current = true;
+            };
+            const commitStationRename = () => {
+                if (!stationRenameDirtyRef.current) return;
+                stationRenameDirtyRef.current = false;
+                saveStations(customStations);
             };
 
             const updateStationEmoji = (stationId, newEmoji) => {
@@ -2651,6 +2683,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // that legacy key if the new key is empty so existing data
             // keeps showing without a write migration.
             useEffect(() => {
+                if (!breaksOpened) return undefined;
                 // Reset plan while loading new date/location/side
                 setBreakPlan({ stations: {}, waves: {} });
                 setBreakWaveTimes(DEFAULT_BREAK_WAVES.map(w => w.time));
@@ -2694,7 +2727,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     }).catch(err => console.error("Migration read error:", err));
                 }
                 return () => { cancelled = true; unsubBreakPlan(); };
-            }, [breakDate, storeLocation, breakSide]);
+            }, [breakDate, storeLocation, breakSide, breaksOpened]);
 
             const breakPlanDocRef = () => doc(db, "ops", "breakPlan_" + checklistLoc + "_" + breakSide + "_" + breakDate);
             // Race-safe break-plan mutator. Pass (livePlan, liveTimes) => { plan, times }.
@@ -3215,7 +3248,19 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         // Stability decision extracted to src/data/inventoryStability.js
                         // (pure + unit-tested) so this exact "never wipe the active
                         // list on a glitchy snapshot" behavior can't silently regress.
-                        const inCounts = data.counts || {};
+                        // ± taps are written as increment() (two iPads counting the
+                        // same item both land); increment has no floor, so a stored
+                        // negative (two −'s racing at 1) reads as 0. 2026-12-12.
+                        // Items whose SAVED count went below 0 (two − taps from two
+                        // iPads at 0). The screen shows 0; the next tap on one of
+                        // them writes an exact number to repair it, since +1 on −1
+                        // would still show 0.
+                        {
+                            const neg = new Set();
+                            for (const [k, v] of Object.entries(data.counts || {})) if (Number(v) < 0) neg.add(k);
+                            negCountsRef.current = neg;
+                        }
+                        const inCounts = clampCounts(data.counts || {});
                         const inVendor = data.vendorCounts || {};
                         const incomingHasAny = hasAnyCount(inCounts, inVendor);
                         const localHasAny = hasAnyCount(inventoryRef.current, vendorCountsRef.current);
@@ -3298,7 +3343,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
                             }
                         }
                         setInventory(reconcileServerCounts(inCounts));
-                        setInvCountMeta(data.countMeta || {});
+                        // Keep the previous meta object for every item whose meta
+                        // didn't change, so memo'd rows + the per-object stamp
+                        // cache survive (was: every snapshot re-formatted every
+                        // counted row's dates). 2026-12-12 review.
+                        setInvCountMeta(prev => reuseUnchanged(prev, data.countMeta || {}));
                         setVendorCounts(inVendor);
                         // Dated delivery cart: mirror the delivery date, and if we've
                         // reached/passed its midnight, archive + empty (client backup
@@ -3957,10 +4006,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 const item = updated[checklistSide][PERIOD_KEY][taskIdx];
                 if (!item) return;
                 updated[checklistSide][PERIOD_KEY][taskIdx] = toggleName(item);
+                const before = customTasksRef.current;
                 setCustomTasks(updated);
                 try {
                     await mutateOpsChecklistTask(checklistLoc, checklistSide, liveTaskId, toggleName, { fallbackSideArr: preSideArr });
-                } catch (e) { console.error('toggleTaskAssignee transaction failed:', e); }
+                } catch (e) { taskWriteFailed(before, e, 'toggleTaskAssignee'); }
             };
 
             // 2026-05-24 — Andrew: "make it easier to assign a staff to
@@ -3987,10 +4037,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 const item = updated[checklistSide][PERIOD_KEY][taskIdx];
                 if (!item) return;
                 updated[checklistSide][PERIOD_KEY][taskIdx] = applyNames(item);
+                const before = customTasksRef.current;
                 setCustomTasks(updated);
                 try {
                     await mutateOpsChecklistTask(checklistLoc, checklistSide, liveTaskId, applyNames, { fallbackSideArr: preSideArr });
-                } catch (e) { console.error('setTaskAssignees transaction failed:', e); }
+                } catch (e) { taskWriteFailed(before, e, 'setTaskAssignees'); }
             };
 
             const addChecklistList = async (side) => {
@@ -4241,7 +4292,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 // (deliverWhen === 'on_complete'), dispatch them now to all
                 // assignees. Only fires when we just turned the task ON, and
                 // only when ALL subtasks are done (or no subtasks).
-                if (newVal) {
+                if (newVal) await afterTaskCompleted(taskId, parentTask, newChecks);
+            };
+
+            // On-complete side effects (deferred task messages), shared by the
+            // single-checker tap and the shared-task (per-person) path.
+            const afterTaskCompleted = async (taskId, parentTask, newChecks) => {
                     const taskObj = parentTask || (() => {
                         // top-level task — find it in customTasks
                         const list = (customTasksRef.current[checklistSide] && customTasksRef.current[checklistSide][PERIOD_KEY]) || [];
@@ -4284,8 +4340,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                             }
                         }
                     }
-                }
-            };
+                };
 
             // Save a follow-up answer
             const saveFollowUpAnswer = async (taskId, answer) => {
@@ -4364,6 +4419,15 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 task: s.task.trim(),
             }));
 
+            // A task edit that didn't save: say so and put the screen back to
+            // how it was (it used to look saved, then silently revert on the
+            // next snapshot). 2026-12-12 review.
+            const taskWriteFailed = (prevTasks, e, what) => {
+                console.error(what + ' failed:', e);
+                if (prevTasks) setCustomTasks(prevTasks);
+                toast(language === 'es' ? 'No se guardó — revisa la conexión e intenta de nuevo' : "Didn't save — check the connection and try again", { kind: 'error' });
+            };
+
             const quickAddTask = async () => {
                 const text = quickAddText.trim();
                 if (!text) return;
@@ -4419,11 +4483,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 if (!updated[checklistSide]) updated[checklistSide] = {};
                 if (!updated[checklistSide][PERIOD_KEY]) updated[checklistSide][PERIOD_KEY] = [];
                 updated[checklistSide][PERIOD_KEY].push(item);
+                const before = customTasksRef.current;
                 setCustomTasks(updated);
                 // Transactional append (2026-08-25 audit) — see quickAddTask.
                 try {
                     await appendOpsChecklistTask(checklistLoc, checklistSide, item);
-                } catch (e) { console.error('addChecklistTask append failed:', e); }
+                } catch (e) { taskWriteFailed(before, e, 'addChecklistTask'); return; }   // keep the form filled in
                 setNewTask(""); setNewCategory("other"); setNewRecurrence("daily"); setNewRequirePhoto(false); setNewSubtasks([]); setNewCompleteBy(""); setNewAssignTo([]); setNewFollowUp(null); setShowAddForm(false);
             };
 
@@ -4472,10 +4537,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 const item = updated[checklistSide][PERIOD_KEY][idx];
                 if (!item) return;
                 updated[checklistSide][PERIOD_KEY][idx] = applyEdit(item);
+                const before = customTasksRef.current;
                 setCustomTasks(updated);
                 try {
                     await mutateOpsChecklistTask(checklistLoc, checklistSide, liveTaskId, applyEdit, { fallbackSideArr: preSideArr });
-                } catch (e) { console.error('saveChecklistEdit transaction failed:', e); }
+                } catch (e) { taskWriteFailed(before, e, 'saveChecklistEdit'); return; }   // keep the editor open with their text
                 setEditingIdx(null); setEditTask(""); setEditCategory("other"); setEditRecurrence("daily"); setEditRequirePhoto(false); setEditSubtasks([]); setEditCompleteBy(""); setEditAssignTo([]); setEditFollowUp(null);
             };
 
@@ -4572,10 +4638,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 const idB = arr[toIdx]?.id;
                 if (!idA || !idB || idA === idB) return;
                 [arr[fromIdx], arr[toIdx]] = [arr[toIdx], arr[fromIdx]];
+                const before = customTasksRef.current;
                 setCustomTasks(updated);
                 try {
                     await swapOpsChecklistTasks(checklistLoc, idA, idB);
-                } catch (e) { console.error('moveChecklistTask swap failed:', e); }
+                } catch (e) { taskWriteFailed(before, e, 'moveChecklistTask'); }
             };
 
             // Andrew 2026-05-21: "the arrow button when pressed the
@@ -4691,7 +4758,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                             // must still contain the task being deleted.
                             fallbackSideArr: tasks?.[checklistSide]?.[PERIOD_KEY],
                         });
-                    } catch (e) { console.error('deleteChecklistTask transaction failed:', e); }
+                    } catch (e) { taskWriteFailed(tasks, e, 'deleteChecklistTask'); }
                 }
                 // No `removed` (index raced out of range): the optimistic
                 // splice was a no-op and there is nothing to delete server-
@@ -4714,53 +4781,32 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 await writeChecklistPatch({ checks: {} });
             };
 
-            const saveInventorySnapshot = async (counts, items) => {
-                const now = new Date();
-                const key = now.toISOString().split("T")[0] + "_" + now.toTimeString().split(" ")[0].replace(/:/g, "");
+            // The history row for a Save & Reset — built from the counts it is
+            // given (the LIVE doc's, inside the transaction below).
+            const buildInventoryHistoryDoc = (counts, metaMap, vendorMap, items, now) => {
                 // Only save items that have a count > 0 (shopping cart style)
                 const cleanCounts = {};
-                Object.entries(counts).forEach(([k, v]) => { if (v && v > 0) cleanCounts[k] = v; });
+                Object.entries(counts || {}).forEach(([k, v]) => { if (v && v > 0) cleanCounts[k] = v; });
                 // Filter categories to only include items with counts
                 const filteredItems = items.map(cat => ({
                     category: cat.category || cat.name || "",
                     items: cat.items.filter(i => cleanCounts[i.id]).map(i => ({ id: i.id, name: i.name, nameEs: i.nameEs || "", vendor: i.vendor || i.supplier || "", supplier: i.vendor || i.supplier || "", orderDay: i.orderDay || "", pack: i.pack || "", price: i.price || null }))
                 })).filter(cat => cat.items.length > 0);
-                // Filter countMeta to only include items with counts
                 const cleanMeta = {};
-                Object.entries(invCountMeta).forEach(([k, v]) => { if (cleanCounts[k]) cleanMeta[k] = v; });
-                // 2026-07-22 (audit B1): also archive vendor-only counts. Save &
-                // Reset wipes vendorCounts right after this snapshot — without
-                // persisting them here, every vendor-view item in the cart was
-                // destroyed with NO history record (and restore could never
-                // bring them back). Additive field; history readers ignore it.
+                Object.entries(metaMap || {}).forEach(([k, v]) => { if (cleanCounts[k]) cleanMeta[k] = v; });
+                // 2026-07-22 (audit B1): vendor-only counts are archived too —
+                // Save & Reset wipes them right after.
                 const cleanVendor = {};
-                Object.entries(vendorCountsRef.current || {}).forEach(([k, v]) => { if (v && v > 0) cleanVendor[k] = v; });
-                try {
-                    await setDoc(doc(db, "inventoryHistory_" + storeLocation, key), {
-                        counts: cleanCounts,
-                        items: filteredItems,
-                        countMeta: cleanMeta,
-                        vendorCounts: cleanVendor,
-                        date: now.toISOString(),
-                        listName: "",
-                        ordered: {}
-                    });
-                    // Refresh the per-item "last ordered" summary so the
-                    // badge under each item updates without a page reload.
-                    reloadLastEnteredByItem().catch(() => {});
-                    return true;
-                } catch (err) {
-                    console.error("Error saving inventory snapshot:", err);
-                    // 2026-05-30 audit fix — previously a silent console
-                    // failure. Inventory snapshot save is high-stakes: if
-                    // it doesn't land, the staffer thinks the count was
-                    // archived to history but it's lost on next session.
-                    toast(language === 'es'
-                        ? '⚠ No se pudo guardar el inventario. Intenta de nuevo.'
-                        : '⚠ Could not save the inventory snapshot. Please try again.',
-                        { kind: 'error' });
-                    return false;
-                }
+                Object.entries(vendorMap || {}).forEach(([k, v]) => { if (v && v > 0) cleanVendor[k] = v; });
+                return {
+                    counts: cleanCounts,
+                    items: filteredItems,
+                    countMeta: cleanMeta,
+                    vendorCounts: cleanVendor,
+                    date: now.toISOString(),
+                    listName: "",
+                    ordered: {}
+                };
             };
 
             // updateInventoryCount(itemId, newCount, delta?)
@@ -4883,6 +4929,10 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 // + is an increment. − and typed entry write absolutes from the number
                 // on screen, which on a saved copy may be old (Release B).
                 if (sheetBlocks(delta === 1 ? 'canPlus' : 'canSetCount')) return;
+                if (inventorySavingRef.current) {
+                    toast(language === 'es' ? 'Guardando el inventario… un momento' : 'Saving the inventory… one moment');
+                    return;
+                }
                 if (delta === 1 && sheetStateRef.current !== 'live' && getReliabilityFlag('placeRestore')) copyTapIdsRef.current.add(itemId);
                 // 2026-07-22 (audit M16): in 'both' admin mode there is no real
                 // inventory doc — writes went to phantom ops/inventory_both that
@@ -4940,6 +4990,9 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 // ref on every commit (snapshot reconciles + clear paths
                 // included), so any drift self-heals.
                 inventoryRef.current = { ...inventoryRef.current, [itemId]: nextCount };
+                if (invShowOnlyCounted || invShowOnlyLow || invPersonFilter) {
+                    setInvKeepIds(prev => (prev.has(itemId) ? prev : new Set(prev).add(itemId)));
+                }
                 setInventory(prev => {
                     const p = prev[itemId] || 0;
                     if (delta === -1 && p <= 0) return prev;
@@ -4959,7 +5012,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 pendingCountsRef.current[itemId] = {
                     expected: nextCount,
                     ts: Date.now(),
-                    mode: (isDelta && delta > 0) ? 'inc' : 'abs',
+                    mode: !isDelta ? 'abs' : delta > 0 ? 'inc' : 'dec',
                 };
 
                 // ── Contribution accounting inputs ────────────────────────
@@ -5043,8 +5096,10 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 // The pending hold follows the WINDOW: latest value, and 'abs'
                 // once any −/typed tap occurred (increment() has no floor, so
                 // the write is a clamped absolute in that case).
+                // A saved count below 0 is repaired with an exact write (see negCountsRef).
+                if (mode === 'inc' && negCountsRef.current.has(itemId)) mode = 'abs';
                 if (pendingCountsRef.current[itemId]) {
-                    pendingCountsRef.current[itemId] = { expected: nextCount, ts: Date.now(), mode };
+                    pendingCountsRef.current[itemId] = { expected: nextCount, ts: Date.now(), mode: (mode === 'inc' && ownDelta < 0) ? 'dec' : mode };
                 }
                 const ref = doc(db, "ops", "inventory_" + loc);
                 // Targeted update via dotted paths so concurrent edits on other
@@ -5333,59 +5388,64 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     return;
                 }
                 setInventorySaving(true);
+                inventorySavingRef.current = true;
+                const loc = storeLocation;
+                const ref = doc(db, "ops", "inventory_" + loc);
+                const resetCounts = {};
+                customInventory.forEach(cat => {
+                    cat.items.forEach(item => { resetCounts[item.id] = 0; });
+                });
+                const resetClearedAt = new Date().toISOString();
+                let savedN = 0;
                 try {
-                    // Save snapshot to history. If that FAILED, stop — never zero
-                    // a list that didn't make it into history (2026-12-12 review:
-                    // the reset used to run anyway and the count was gone).
-                    const archived = await saveInventorySnapshot(inventory, customInventory);
-                    if (!archived) { setInventorySaving(false); return; }   // confirm stays open → tap again
-                    // Taps made during that round trip opened new windows — land them
-                    // too, ahead of the reset write below (review 2026-09-09).
-                    try { tapCoalescerRef.current?.flushNow(); } catch { /* best-effort */ }
-                    // Reset all counts to 0
-                    const resetCounts = {};
-                    customInventory.forEach(cat => {
-                        cat.items.forEach(item => { resetCounts[item.id] = 0; });
+                    // Let every queued tap (ours) reach the server first, so the
+                    // transaction below archives exactly what's live.
+                    await Promise.race([waitForPendingWrites(db), new Promise(r => setTimeout(r, 8000))]);
+                    // ONE transaction (2026-12-12 review): read the LIVE doc, write
+                    // history from ITS counts, then reset. Another iPad's taps that
+                    // land during the save are either in the history or retry the
+                    // transaction — never zeroed without a record. A failed history
+                    // write means nothing is reset.
+                    const now = new Date();
+                    const key = now.toISOString().split("T")[0] + "_" + now.toTimeString().split(" ")[0].replace(/:/g, "");
+                    await runTransaction(db, async (t) => {
+                        const snap = await t.get(ref);
+                        const d = snap.exists() ? (snap.data() || {}) : {};
+                        const hist = buildInventoryHistoryDoc(d.counts || inventoryRef.current, d.countMeta || invCountMetaRef.current, d.vendorCounts || vendorCountsRef.current, customInventory, now);
+                        savedN = Object.keys(hist.counts).length + Object.keys(hist.vendorCounts).length;
+                        t.set(doc(db, "inventoryHistory_" + loc, key), hist);
+                        if (snap.exists()) {
+                            t.update(ref, { counts: resetCounts, countMeta: {}, vendorCounts: {}, deliveryDate: deleteField(), clearedAt: resetClearedAt, date: new Date().toISOString() });
+                        } else {
+                            t.set(ref, { counts: resetCounts, countMeta: {}, vendorCounts: {}, customInventory, clearedAt: resetClearedAt, date: new Date().toISOString() });
+                        }
                     });
-                    pendingCountsRef.current = {}; // drop in-flight bumps so reconcile can't resurrect a cleared count
-                    manualInvClearRef.current = Date.now(); // explicit clear — allow the resulting empty snapshot through the stability guard
-                    setInventory(resetCounts);
-                    setInvCountMeta({});
-                    setVendorCounts({});
-                    // 2026-09-23: zeroed rows must not keep a stale "Save failed" /
-                    // "Changed elsewhere" badge.
-                    setInventorySyncStatus({});
-                    const ref = doc(db, "ops", "inventory_" + storeLocation);
-                    // updateDoc replaces these top-level fields without touching customInventory or other fields,
-                    // so a concurrent schema edit (add item, change vendor) on another tablet isn't clobbered.
-                    setDeliveryDate(null);
-                    // Our OWN clear marker: record it as applied so its echo isn't
-                    // treated as another device's clear (which would drop the holds
-                    // of taps made right after this reset).
-                    const resetClearedAt = new Date().toISOString();
-                    lastAppliedClearedAtRef.current = resetClearedAt;
-                    try {
-                        await updateDoc(ref, { counts: resetCounts, countMeta: {}, vendorCounts: {}, deliveryDate: deleteField(), clearedAt: resetClearedAt, date: new Date().toISOString() });
-                    } catch (err) {
-                        if (err?.code === "not-found") {
-                            await setDoc(ref, { counts: resetCounts, countMeta: {}, vendorCounts: {}, customInventory, date: new Date().toISOString() });
-                        } else throw err;
-                    }
-                    // 2026-05-30 audit — confirm-on-success because the local
-                    // state was already zeroed optimistically. Without the
-                    // toast, a silent failure leaves the staffer staring at
-                    // a fresh-looking page that wasn't actually persisted.
-                    toast(language === 'es'
-                        ? '✓ Inventario guardado y reiniciado'
-                        : '✓ Inventory saved + reset',
-                        { kind: 'success' });
                 } catch (err) {
                     console.error("Error saving/resetting inventory:", err);
                     toast(language === 'es'
-                        ? '⚠ Falló al guardar/reiniciar. Tu cuenta local se reinició pero NO se guardó — actualiza la página antes de seguir.'
-                        : '⚠ Save+reset failed. Your local count was zeroed but did NOT save — refresh the page before continuing.',
+                        ? '⚠ No se pudo guardar — no se borró nada. Revisa la conexión e intenta de nuevo.'
+                        : "⚠ Couldn't save — nothing was cleared. Check the connection and try again.",
                         { kind: 'error' });
+                    setInventorySaving(false);
+                    return;   // confirm stays open → tap again
                 }
+                // Landed: zero the screen to match.
+                pendingCountsRef.current = {}; // drop in-flight bumps so reconcile can't resurrect a cleared count
+                manualInvClearRef.current = Date.now(); // explicit clear — allow the resulting empty snapshot through the stability guard
+                // Our OWN clear marker: its echo isn't another device's clear.
+                lastAppliedClearedAtRef.current = resetClearedAt;
+                if (storeNowRef.current === loc) {
+                    setInventory(resetCounts);
+                    setInvCountMeta({});
+                    setVendorCounts({});
+                    setInventorySyncStatus({});
+                    setDeliveryDate(null);
+                }
+                reloadLastEnteredByItem().catch(() => {});
+                toast(language === 'es'
+                    ? `✓ Inventario guardado (${savedN}) y reiniciado`
+                    : `✓ Inventory saved (${savedN}) + reset`,
+                    { kind: 'success' });
                 setInventorySaving(false);
                 setShowSaveConfirm(false);
             };
@@ -6493,7 +6553,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     .btn-print { background: white; color: #2a5d31; } .btn-close { background: #ff4444; color: white; }
                     @media print { body { padding: 10px; } h1 { font-size: 16px; } .no-print { display: none !important; } .vendor-header { page-break-before: auto; } }
                 </style></head><body>`;
-                html += `<div class="no-print"><button class="btn-close" onclick="try{window.close()}catch(e){}">✕ Close</button><button class="btn-print" onclick="window.print()">🖨️ Print</button></div>`;
+                html += `<div class="no-print"><button class="btn-close" onclick="try{window.close()}catch(e){}">✕ ${language === "es" ? "Cerrar" : "Close"}</button><button class="btn-print" onclick="window.print()">🖨️ ${language === "es" ? "Imprimir" : "Print"}</button></div>`;
                 html += `<h1>🍜 DD Mau — ${esc(titleName)}</h1>`;
                 html += `<div class="subtitle">${esc(dateLabel)} · ${rows.length} ${language === 'es' ? 'artículos en' : 'items across'} ${vendorOrder.length} ${language === 'es' ? 'proveedores' : 'vendors'}</div>`;
                 for (const v of vendorOrder) {
@@ -6517,6 +6577,9 @@ export default function Operations({ language, staffList, staffName, storeLocati
             };
 
             const printInventory = () => {
+                // 2026-12-12 review: the whole sheet was English-only.
+                const pes = language === "es";
+                const pt = (en, es) => (pes ? es : en);
                 // Build the same row structure the cart modal uses, then print it as a
                 // single comparison table with all vendor prices side-by-side. Matches
                 // what the user sees on screen so the printed sheet is unambiguous.
@@ -6534,12 +6597,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 const itemLookup = new Map();
                 for (const cat of INVENTORY_CATEGORIES) {
                     for (const item of (cat.items || [])) {
-                        itemLookup.set(item.id, { item, categoryName: cat.name });
+                        itemLookup.set(item.id, { item, categoryName: (pes && cat.nameEs) ? cat.nameEs : cat.name });
                     }
                 }
                 for (const cat of customInventory) {
                     for (const item of (cat.items || [])) {
-                        itemLookup.set(item.id, { item, categoryName: cat.name });
+                        itemLookup.set(item.id, { item, categoryName: (pes && cat.nameEs) ? cat.nameEs : cat.name });
                     }
                 }
                 Object.entries(inventory).forEach(([id, rawQty]) => {
@@ -6556,7 +6619,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     const { item, categoryName } = lookup;
                     rows.push({
                         kind: "master",
-                        name: item.name,
+                        name: (pes && item.nameEs) ? item.nameEs : item.name,
                         category: categoryName,
                         qty,
                         vendorPrices: invToVendorPrices[item.id] || [],
@@ -6583,7 +6646,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     rows.push({
                         kind: "vendor-only",
                         name: data ? (data.name || `${vendorName} #${vendorId}`) : `${vendorName} #${vendorId} (?)`,
-                        category: (data && data.category) || "Other",
+                        category: (data && data.category) || pt("Other", "Otro"),
                         qty,
                         vendorPrices: [{ vendor: vendorName, vendorId, price: data ? data.price : null, pack: data ? data.pack : null }],
                         pack: data ? data.pack : null,
@@ -6638,11 +6701,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
 
                 const totalQty = rows.reduce((s, r) => s + r.qty, 0);
                 const now = new Date();
-                const dateStr = now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+                const dateStr = now.toLocaleDateString(pes ? "es-MX" : "en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
                 const timeStr = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
                 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 
-                let html = `<html><head><title>DD Mau Order - ${dateStr}</title><style>
+                let html = `<html lang="${pes ? 'es' : 'en'}"><head><meta charset="utf-8"><title>${pt('DD Mau Order', 'Pedido DD Mau')} - ${dateStr}</title><style>
                     body{font-family:Arial,sans-serif;max-width:1100px;margin:0 auto;padding:20px;color:#333}
                     h1{font-size:20px;color:#2F5496;margin-bottom:4px}
                     .meta{font-size:12px;color:#888;margin-bottom:16px}
@@ -6671,13 +6734,13 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     .btn-print{background:white;color:#2F5496} .btn-close{background:#ff4444;color:white}
                     @media print{body{padding:10px}h1{font-size:16px}.no-print{display:none !important}}
                 </style></head><body>`;
-                html += `<div class="no-print"><button class="btn-close" onclick="try{window.close()}catch(e){} setTimeout(function(){if(!window.closed){window.location.href='https://app.ddmaustl.com/'}},300)">✕ Close</button><button class="btn-print" onclick="window.print()">🖨️ Print</button></div>`;
-                html += `<h1>DD Mau Order Sheet</h1>`;
-                html += `<div class="meta">${esc(dateStr)} at ${esc(timeStr)} &mdash; ${esc(storeLocation)} &mdash; ${rows.length} items, ${totalQty} total${invPersonFilter ? ` &mdash; items added by ${esc(invPersonFilter)}` : ''}</div>`;
+                html += `<div class="no-print"><button class="btn-close" onclick="try{window.close()}catch(e){} setTimeout(function(){if(!window.closed){window.location.href='https://app.ddmaustl.com/'}},300)">✕ ${pt('Close', 'Cerrar')}</button><button class="btn-print" onclick="window.print()">🖨️ ${pt('Print', 'Imprimir')}</button></div>`;
+                html += `<h1>${pt('DD Mau Order Sheet', 'Hoja de Pedido DD Mau')}</h1>`;
+                html += `<div class="meta">${esc(dateStr)} ${pt('at', 'a las')} ${esc(timeStr)} &mdash; ${esc(storeLocation)} &mdash; ${rows.length} ${pt('items', 'artículos')}, ${totalQty} ${pt('total', 'en total')}${invPersonFilter ? ` &mdash; ${pt('items added by', 'agregados por')} ${esc(invPersonFilter)}` : ''}</div>`;
 
                 // Comparison table
                 html += `<table><thead><tr>`;
-                html += `<th>Item</th><th class="qty" style="width:50px">Qty</th>`;
+                html += `<th>${pt('Item', 'Artículo')}</th><th class="qty" style="width:50px">${pt('Qty', 'Cant.')}</th>`;
                 vendorList.forEach(v => {
                     html += `<th class="num" style="width:120px">${esc(v)}</th>`;
                 });
@@ -6722,17 +6785,17 @@ export default function Operations({ language, staffList, staffName, storeLocati
 
                 // Totals block
                 html += `<div class="totals-block">`;
-                html += `<div class="totals-title">If you order all from one vendor</div>`;
+                html += `<div class="totals-title">${pt('If you order all from one vendor', 'Si pides todo a un proveedor')}</div>`;
                 vendorList.forEach(v => {
-                    html += `<div class="totals-row"><span><strong>${esc(v)}</strong></span><span><strong>$${vendorTotals[v].lineTotal.toFixed(2)}</strong> &middot; ${vendorTotals[v].items} items${vendorTotals[v].missing > 0 ? ` &middot; ${vendorTotals[v].missing} missing` : ""}</span></div>`;
+                    html += `<div class="totals-row"><span><strong>${esc(v)}</strong></span><span><strong>$${vendorTotals[v].lineTotal.toFixed(2)}</strong> &middot; ${vendorTotals[v].items} ${pt('items', 'artículos')}${vendorTotals[v].missing > 0 ? ` &middot; ${vendorTotals[v].missing} ${pt('missing', 'sin precio')}` : ""}</span></div>`;
                 });
-                html += `<div class="totals-title" style="margin-top:14px">Best mix (cheapest per item)</div>`;
+                html += `<div class="totals-title" style="margin-top:14px">${pt('Best mix (cheapest per item)', 'Mejor combinación (lo más barato por artículo)')}</div>`;
                 Object.keys(bestMixByVendor).filter(v => bestMixByVendor[v].items > 0).forEach(v => {
-                    html += `<div class="totals-row"><span><strong>${esc(v)}</strong></span><span><strong>$${bestMixByVendor[v].lineTotal.toFixed(2)}</strong> &middot; ${bestMixByVendor[v].items} items</span></div>`;
+                    html += `<div class="totals-row"><span><strong>${esc(v)}</strong></span><span><strong>$${bestMixByVendor[v].lineTotal.toFixed(2)}</strong> &middot; ${bestMixByVendor[v].items} ${pt('items', 'artículos')}</span></div>`;
                 });
-                html += `<div class="totals-row totals-grand"><span>Total</span><span>$${bestMixSum.toFixed(2)}</span></div>`;
+                html += `<div class="totals-row totals-grand"><span>${pt('Total', 'Total')}</span><span>$${bestMixSum.toFixed(2)}</span></div>`;
                 if (uncovered > 0) {
-                    html += `<div class="uncov">⚠ ${uncovered} item(s) have no live vendor price</div>`;
+                    html += `<div class="uncov">⚠ ${uncovered} ${pt('item(s) have no live vendor price', 'artículo(s) sin precio del proveedor')}</div>`;
                 }
                 const cheapestSingle = vendorList.reduce((min, v) => {
                     if (vendorTotals[v].missing > 0) return min;
@@ -6741,7 +6804,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 }, null);
                 if (cheapestSingle && bestMixSum < vendorTotals[cheapestSingle].lineTotal) {
                     const saved = vendorTotals[cheapestSingle].lineTotal - bestMixSum;
-                    html += `<div class="savings">💰 Saves $${saved.toFixed(2)} by splitting between vendors (vs all-${esc(cheapestSingle)})</div>`;
+                    html += `<div class="savings">💰 ${pt(`Saves $${saved.toFixed(2)} by splitting between vendors (vs all-${esc(cheapestSingle)})`, `Ahorra $${saved.toFixed(2)} dividiendo entre proveedores (vs todo en ${esc(cheapestSingle)})`)}</div>`;
                 }
                 html += `</div>`;
 
@@ -6897,6 +6960,38 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 }
                 setChecks(newChecks);
                 await writeCheckPatch(patch);
+                if (patch[legacyKey] === true) await afterTaskCompleted(taskId, parentTask, newChecks);
+                // Two people ticking at the same moment each saw the other as
+                // not done, so nobody set the overall "done" (2/2 but still
+                // OVERDUE). Re-read the live doc after our write and fix the
+                // overall key to match everyone's per-person keys.
+                try {
+                    if (assignees.length < 2) return;
+                    const live = await getDoc(doc(db, "ops", "checklists2_" + checklistLoc));
+                    const lc = (live.exists() && live.data()?.checks) || {};
+                    const allLive = assignees.every(n => !!lc[assigneeDoneKey(taskId, n)]);
+                    if (allLive && !lc[legacyKey]) {
+                        const ts = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+                        await writeCheckPatch({ [legacyKey]: true, [legacyKey + '_by']: staffName, [legacyKey + '_at']: ts });
+                    } else if (!allLive && lc[legacyKey]) {
+                        await writeCheckPatch({ [legacyKey]: undefined, [legacyKey + '_by']: undefined, [legacyKey + '_at']: undefined });
+                    }
+                } catch (e) { console.warn('shared task re-check failed:', e); }
+            };
+
+            // A tap on a task row. Shared task (2+ people) and you're one of
+            // them → it ticks YOUR part (the overall check turns on when
+            // everyone's done) instead of finishing it for everybody.
+            // 2026-12-12 review.
+            const tapTask = (item) => {
+                const asg = getAssignees(item);
+                if (asg.length >= 2 && asg.includes(staffName)) return togglePerAssigneeCheck(item.id, staffName, item);
+                return toggleCheckItem(item.id, item);
+            };
+            const myTaskBox = (item) => {
+                const asg = getAssignees(item);
+                if (asg.length >= 2 && asg.includes(staffName)) return !!checks[assigneeDoneKey(item.id, staffName)] || !!checks[currentPrefix + item.id];
+                return !!checks[currentPrefix + item.id];
             };
 
             const getCurrentTasks = () => {
@@ -7492,11 +7587,11 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                 // panel must not complete the task (and fire its
                                                 // on-complete pushes). 2026-12-12 review.
                                                 if (e.target.closest('button,a,input,textarea,select,label,img,[data-no-toggle]')) return;
-                                                toggleCheckItem(item.id, item);
+                                                tapTask(item);
                                             }) : undefined}>
                                             {!editMode && !hasSubtasks && (
-                                                <input type="checkbox" checked={checks[currentPrefix + item.id] || false}
-                                                    onChange={() => toggleCheckItem(item.id, item)}
+                                                <input type="checkbox" checked={myTaskBox(item)}
+                                                    onChange={() => tapTask(item)}
                                                     className="w-5 h-5 text-mint-700 rounded focus:ring-2 focus:ring-mint-700 mt-0.5" />
                                             )}
                                             <div className={"flex-1 " + (!editMode && !hasSubtasks ? "ml-3" : "")}>
@@ -8259,6 +8354,15 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
             // findVendorEntry, vendorColor) stay inside the IIFE —
             // they're cheap to construct and tie to setState callbacks
             // that change identity per render.
+            // Ids the cart / prints / Place order can actually show — the cart
+            // bar counts only these, so its number matches what gets ordered
+            // (it used to count leftover ids no list has). 2026-12-12 review.
+            const knownInvIds = useMemo(() => {
+                const ids = new Set();
+                for (const cat of INVENTORY_CATEGORIES) for (const item of (cat.items || [])) ids.add(item.id);
+                for (const cat of customInventory) for (const item of (cat.items || [])) ids.add(item.id);
+                return ids;
+            }, [customInventory]);
             const cartData = useMemo(() => {
                 if (!showCart) return null;
                 const findVendorEntry = (vendor, vendorId) => {
@@ -8403,18 +8507,19 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                 // label but not the grouping.)
                 const v = item.preferredVendor || item.vendor || item.supplier || "Other";
                         if (!vendorGroups[v]) vendorGroups[v] = [];
-                        const matchesCounted = !invShowOnlyCounted || (inventory[item.id] || 0) > 0;
+                        const kept = invKeepIds.has(item.id);
+                        const matchesCounted = kept || !invShowOnlyCounted || (inventory[item.id] || 0) > 0;
                         // 2026-07-27 (audit O4) — Vendor view ignored the "Low
                         // Only" toggle while category/location/split applied it.
                         // Same min-based low test as those views.
                         let matchesLow = true;
-                        if (invShowOnlyLow) {
+                        if (invShowOnlyLow && !kept) {
                             const min = Number(item?.min);
                             const c = Number(inventory[item.id] || 0);
                             matchesLow = Number.isFinite(min) && min > 0 && c > 0 && c <= min;
                         }
                         if (itemMatchesSearchAi(item, searchLower) && matchesCounted && matchesLow
-                            && (!invPersonFilterDeferred || invPersonMatches(item.id))) {
+                            && (kept || !invPersonFilterDeferred || invPersonMatches(item.id))) {
                             vendorGroups[v].push({ ...item, catIdx, itemIdx: iIdx, catName: cat.name, catNameEs: cat.nameEs });
                         }
                     });
@@ -8425,7 +8530,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                     .sort((a, b) => vendorGroups[b].length - vendorGroups[a].length);
                 return { vendorGroups, vendorNames };
             }, [
-                invViewMode, customInventory, invSearchDeferred, invShowOnlyCounted, invShowOnlyLow,
+                invViewMode, customInventory, invSearchDeferred, invShowOnlyCounted, invShowOnlyLow, invKeepIds,
                 // M4 (2026-09-23): invPersonMatches is rebuilt on every count-meta
                 // change (every tap / snapshot) — it's only a real input while a
                 // person filter is set, so gate it like `inventory` below; plain
@@ -8454,12 +8559,13 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                 const allItems = [];
                 for (const cat of customInventory) {
                     for (const it of (cat.items || [])) {
-                        allItems.push({ it, catName: cat.name });
+                        allItems.push({ it, catName: (language === 'es' && cat.nameEs) ? cat.nameEs : cat.name });
                     }
                 }
                 // Apply the same filters the Master List does.
                 const filtered = allItems.filter(({ it }) => {
                     if (searchLower && !itemMatchesSearchAi(it, searchLower)) return false;
+                    if (invKeepIds.has(it.id)) return true;
                     if (invShowOnlyCounted && !((inventory[it.id] || 0) > 0)) return false;
                     if (invShowOnlyLow) {
                         const min = Number(it?.min);
@@ -8493,8 +8599,8 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                 if (byLoc.has(UNASSIGNED_LOCATION)) orderedLocs.push(UNASSIGNED_LOCATION);
                 return { byLoc, orderedLocs };
             }, [
-                invViewMode, customInventory, invSearchDeferred, itemMatchesSearchAi,
-                invShowOnlyCounted, invShowOnlyLow, invPersonFilterDeferred,
+                invViewMode, customInventory, invSearchDeferred, itemMatchesSearchAi, language,
+                invShowOnlyCounted, invShowOnlyLow, invPersonFilterDeferred, invKeepIds,
                 // eslint-disable-next-line react-hooks/exhaustive-deps
                 invPersonFilterDeferred ? invPersonMatches : null,
                 // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -8645,13 +8751,16 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                     })()}
 
                     {/* {"\u{2500}"}{"\u{2500}"} TASK DEADLINE ALERTS {"\u{2500}"}{"\u{2500}"} */}
+                    {/* Floating (2026-12-12 review): the banners used to be inserted
+                        ABOVE every tab at T-30, pushing the list down under a
+                        finger. Now they float top-right, at most 3 shown. */}
                     {activeAlerts.length > 0 && (
-                        <div className="space-y-2 mb-3">
-                            {activeAlerts.map(a => (
-                                <div key={a.key} className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border-2 shadow-sm motion-safe:animate-pulse ${
+                        <div className="fixed z-40 right-3 top-[calc(env(safe-area-inset-top,0px)+64px)] w-[min(92vw,380px)] space-y-2 pointer-events-none">
+                            {activeAlerts.slice(0, 3).map(a => (
+                                <div key={a.key} className={`pointer-events-auto flex items-center gap-2 px-3 py-2.5 rounded-xl border-2 shadow-lg ${
                                     a.type === "overdue" ? "bg-red-50 border-red-300" : "bg-yellow-50 border-yellow-300"
                                 }`}>
-                                    <span className="text-xl">{a.type === "overdue" ? "\u{1F6A8}" : "\u{23F0}"}</span>
+                                    <span className="text-xl motion-safe:animate-pulse">{a.type === "overdue" ? "\u{1F6A8}" : "\u{23F0}"}</span>
                                     <div className="flex-1 min-w-0">
                                         <p className={`text-sm font-bold ${a.type === "overdue" ? "text-red-700" : "text-yellow-800"}`}>
                                             {a.taskName}
@@ -8670,6 +8779,11 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                     </button>
                                 </div>
                             ))}
+                            {activeAlerts.length > 3 && (
+                                <div className="pointer-events-auto text-right text-[11px] font-bold text-red-700 pr-1">
+                                    +{activeAlerts.length - 3} {language === "es" ? "más" : "more"}
+                                </div>
+                            )}
                         </div>
                     )}
 
@@ -8683,8 +8797,9 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                         everyone sees the existing checklist here, the
                         manager kanban stays in the dedicated Assign
                         sub-tab. */}
+                    {/* Floats over the old content instead of being inserted above it. */}
                     {tabSwitching && (
-                        <div className="flex items-center justify-center gap-2 py-6 text-dd-text-2 text-sm">
+                        <div className="fixed z-30 left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top,0px)+72px)] flex items-center gap-2 px-3 py-1.5 rounded-full bg-white shadow-md border border-dd-line text-dd-text-2 text-sm pointer-events-none">
                             <span className="inline-block w-4 h-4 border-2 border-dd-green/40 border-t-dd-green rounded-full animate-spin" />
                             {language === 'es' ? 'Cargando…' : 'Loading…'}
                         </div>
@@ -8692,7 +8807,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                     {deferredActiveTab === "checklist" && renderChecklist()}
 
                     {deferredActiveTab === "assign" && (
-                        <Suspense fallback={<div className="text-center py-10 text-dd-text-2 text-sm">Loading…</div>}>
+                        <Suspense fallback={<div className="text-center py-10 text-dd-text-2 text-sm">{language === 'es' ? 'Cargando…' : 'Loading…'}</div>}>
                             <AssignTasksPanel
                                 language={language}
                                 staffName={staffName}
@@ -8705,7 +8820,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                     )}
 
                     {deferredActiveTab === "wall" && (
-                        <Suspense fallback={<div className="text-center py-10 text-dd-text-2 text-sm">Loading…</div>}>
+                        <Suspense fallback={<div className="text-center py-10 text-dd-text-2 text-sm">{language === 'es' ? 'Cargando…' : 'Loading…'}</div>}>
                             <WallTasksAdmin
                                 language={language}
                                 staffName={staffName}
@@ -9183,42 +9298,39 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                 pattern already supports filter
                                 state — we layer this on top). */}
                             {(() => {
+                                // 2026-12-12 review: one fixed-height row that is ALWAYS
+                                // there once any item has a minimum. It used to appear on
+                                // the first + of an item with a min and grow a row of chips
+                                // every few items, pushing the whole list down mid-count.
                                 const lowItems = [];
+                                let anyMin = false;
                                 for (const cat of customInventory || []) {
                                     for (const it of cat.items || []) {
                                         const min = Number(it?.min);
                                         if (!Number.isFinite(min) || min <= 0) continue;
+                                        anyMin = true;
                                         const c = Number(inventory[it.id] || 0);
                                         if (c > 0 && c <= min) {
-                                            lowItems.push({ id: it.id, name: it.name || it.nameEn || it.id, count: c, min, vendor: it.vendor || it.supplier });
+                                            lowItems.push({ id: it.id, name: (language === 'es' && it.nameEs) ? it.nameEs : (it.name || it.nameEn || it.id), count: c, min });
                                         }
                                     }
                                 }
-                                if (lowItems.length === 0) return null;
-                                // Sort by ratio of current-to-min ascending
-                                // → "out tomorrow" items lead "out next week" items.
+                                if (!anyMin) return null;
                                 lowItems.sort((a, b) => (a.count / a.min) - (b.count / b.min));
+                                const es = language === 'es';
                                 return (
-                                    <div className="bg-amber-50 border border-amber-300 rounded-xl px-3 py-2.5 shadow-sm">
-                                        <div className="flex items-center gap-2 mb-1.5">
-                                            <span className="text-xl">📉</span>
-                                            <span className="font-black text-amber-900 text-sm">
-                                                {lowItems.length} {language === 'es' ? (lowItems.length === 1 ? 'artículo bajo en inventario' : 'artículos bajos en inventario') : (lowItems.length === 1 ? 'item low on stock' : 'items low on stock')}
-                                            </span>
-                                        </div>
-                                        <div className="flex flex-wrap gap-1.5">
-                                            {lowItems.slice(0, 12).map(li => (
-                                                <span key={li.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-amber-200 text-amber-900 text-[11px] font-bold">
+                                    <div className={`h-10 rounded-xl px-3 flex items-center gap-2 overflow-hidden border ${lowItems.length ? 'bg-amber-50 border-amber-300' : 'bg-white border-dd-line'}`}>
+                                        <span className="shrink-0 text-[13px] font-black whitespace-nowrap text-amber-900">
+                                            📉 {lowItems.length ? `${lowItems.length} ${es ? 'bajo(s)' : 'low'}` : <span className="text-dd-text-2 font-bold">{es ? 'Nada bajo' : 'Nothing low'}</span>}
+                                        </span>
+                                        <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap">
+                                            {lowItems.map(li => (
+                                                <span key={li.id} className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-amber-200 text-amber-900 text-[11px] font-bold">
                                                     <span className="tabular-nums">{li.count}/{li.min}</span>
                                                     <span className="opacity-80">·</span>
                                                     <span>{li.name}</span>
                                                 </span>
                                             ))}
-                                            {lowItems.length > 12 && (
-                                                <span className="text-[11px] text-amber-800 font-bold px-1.5">
-                                                    +{lowItems.length - 12} {language === 'es' ? 'más' : 'more'}
-                                                </span>
-                                            )}
                                         </div>
                                     </div>
                                 );
@@ -9412,8 +9524,10 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                             {/* ── CART SUMMARY ── */}
                             {!invEditMode && (() => {
                                 // Master items + vendor-only items (counts come from two separate maps)
-                                const masterCount = Object.values(inventory).filter(v => v > 0).length;
-                                const masterQty = Object.values(inventory).reduce((sum, v) => sum + (v > 0 ? v : 0), 0);
+                                let masterCount = 0, masterQty = 0;
+                                for (const [id, v] of Object.entries(inventory)) {
+                                    if (v > 0 && knownInvIds.has(id)) { masterCount += 1; masterQty += v; }
+                                }
                                 const vendorOnlyCount = Object.values(vendorCounts).filter(v => v > 0).length;
                                 const vendorOnlyQty = Object.values(vendorCounts).reduce((sum, v) => sum + (v > 0 ? v : 0), 0);
                                 const itemCount = masterCount + vendorOnlyCount;
@@ -9438,7 +9552,10 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                         </button>
                                         )}
                                         {/* Delivery date for this cart — tap to set/change. Only shown
-                                            once the cart has items (a dated purchase order). */}
+                                            once the cart has items (a dated purchase order); an empty
+                                            cart keeps the line's height so the first count doesn't
+                                            push the list down (2026-12-12 review). */}
+                                        {cartEmpty && <span className="text-[11px] leading-[1.4] invisible select-none" aria-hidden="true">·</span>}
                                         {!cartEmpty && (
                                             deliveryDate ? (
                                                 <button onClick={() => setShowDeliveryModal(true)}
@@ -9467,11 +9584,14 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                 name so i can only see the items andrew added and
                                                 print that"). Names come from the live count stamps;
                                                 the 🖨 Print sheet honors the selection too. */}
-                                            {invPersonNames.length > 0 && (
+                                            {/* Always there (dimmed with nobody counted yet) so the
+                                                first count doesn't add it and re-wrap the bar. */}
+                                            {(
                                                 <select
                                                     value={invPersonFilter || ''}
+                                                    disabled={invPersonNames.length === 0 && !invPersonFilter}
                                                     onChange={(e) => setInvPersonFilter(e.target.value || null)}
-                                                    className={`text-xs font-bold px-2 py-1 rounded-lg transition border-0 ${invPersonFilter ? "bg-indigo-600 text-white" : "bg-indigo-100 text-indigo-800 hover:bg-indigo-200"}`}>
+                                                    className={`text-xs font-bold px-2 py-1 rounded-lg transition border-0 disabled:opacity-40 ${invPersonFilter ? "bg-indigo-600 text-white" : "bg-indigo-100 text-indigo-800 hover:bg-indigo-200"}`}>
                                                     <option value=''>{language === "es" ? "👤 Todos" : "👤 Everyone"}</option>
                                                     {invPersonNames.map(n => (
                                                         <option key={n} value={n}>👤 {n}</option>
@@ -9919,10 +10039,11 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                     ? category.items.filter(item => itemMatchesSearchAi(item, searchLower))
                                     : category.items;
                                 if (invShowOnlyCounted) {
-                                    filteredItems = filteredItems.filter(item => (inventory[item.id] || 0) > 0);
+                                    filteredItems = filteredItems.filter(item => invKeepIds.has(item.id) || (inventory[item.id] || 0) > 0);
                                 }
                                 if (invShowOnlyLow) {
                                     filteredItems = filteredItems.filter(item => {
+                                        if (invKeepIds.has(item.id)) return true;
                                         const min = Number(item?.min);
                                         if (!Number.isFinite(min) || min <= 0) return false;
                                         const c = Number(inventory[item.id] || 0);
@@ -9930,7 +10051,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                     });
                                 }
                                 if (invPersonFilterDeferred) {
-                                    filteredItems = filteredItems.filter(item => invPersonMatches(item.id));
+                                    filteredItems = filteredItems.filter(item => invKeepIds.has(item.id) || invPersonMatches(item.id));
                                 }
                                 // Hide the whole category card when a filter is active and nothing matches.
                                 if ((searchLower || invShowOnlyCounted || invShowOnlyLow || invPersonFilterDeferred) && filteredItems.length === 0) return null;
@@ -10417,7 +10538,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                                                     <span>📊</span>
                                                                                     <span>
                                                                                         {language === "es" ? "Sugerido" : "Suggested"}: <span className="font-bold tabular-nums">{suggestedByItem[item.id].avg}</span>
-                                                                                        <span className="opacity-60"> (avg of {suggestedByItem[item.id].n})</span>
+                                                                                        <span className="opacity-60"> ({language === "es" ? "promedio de" : "avg of"} {suggestedByItem[item.id].n})</span>
                                                                                     </span>
                                                                                     <button
                                                                                         onClick={() => updateInventoryCount(item.id, suggestedByItem[item.id].avg)}
@@ -11002,10 +11123,11 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                     let filteredItems = searchLower
                                                         ? category.items.filter(item => itemMatchesSearchAi(item, searchLower))
                                                         : category.items;
-                                                    if (invShowOnlyCounted) filteredItems = filteredItems.filter(item => (inventory[item.id] || 0) > 0);
-                                                    if (invPersonFilterDeferred) filteredItems = filteredItems.filter(item => invPersonMatches(item.id));
+                                                    if (invShowOnlyCounted) filteredItems = filteredItems.filter(item => invKeepIds.has(item.id) || (inventory[item.id] || 0) > 0);
+                                                    if (invPersonFilterDeferred) filteredItems = filteredItems.filter(item => invKeepIds.has(item.id) || invPersonMatches(item.id));
                                                     if (invShowOnlyLow) {
                                                         filteredItems = filteredItems.filter(item => {
+                                                            if (invKeepIds.has(item.id)) return true;
                                                             const min = Number(item?.min);
                                                             if (!Number.isFinite(min) || min <= 0) return false;
                                                             const c = Number(inventory[item.id] || 0);
@@ -11528,7 +11650,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                     {SKILL_STATIONS.map(s => (
                                                         <th key={s.id} className="px-1 py-2 text-center font-bold text-gray-600 min-w-[40px]">
                                                             <div className="text-base">{s.emoji}</div>
-                                                            <div className="text-[9px] leading-tight">{s.nameEn}</div>
+                                                            <div className="text-[9px] leading-tight">{language === "es" ? (s.nameEs || s.nameEn) : s.nameEn}</div>
                                                         </th>
                                                     ))}
                                                 </tr>
@@ -11604,6 +11726,8 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                 <input type="text" value={pos.emoji} onChange={e => updateStationEmoji(pos.id, e.target.value)}
                                                     className="w-10 text-center text-lg bg-white bg-opacity-10 rounded border border-gray-600 text-white" style={{padding: "2px"}} />
                                                 <input type="text" value={pos.nameEn} onChange={e => renameStation(pos.id, e.target.value)}
+                                                    onBlur={commitStationRename}
+                                                    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                                     className="flex-1 bg-white bg-opacity-10 rounded border border-gray-600 text-white text-xs px-2 py-1.5 font-bold" />
                                                 <button onClick={() => removeStation(pos.id)}
                                                     className="text-red-400 hover:text-red-300 text-sm font-bold px-1">{"\u{2715}"}</button>

@@ -12,7 +12,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { db } from '../firebase';
 import {
-    doc, onSnapshot, updateDoc as _fsUpdateDoc,
+    doc, onSnapshot, deleteField, updateDoc as _fsUpdateDoc,
 } from 'firebase/firestore';
 // 2026-09-02 whole-app audit -- watchdog shadows (house pattern A):
 // user-pressed saves in this file ran raw and hung forever on a wedged
@@ -20,7 +20,8 @@ import {
 import { watchdogWrite } from '../data/firestoreRevive';
 const updateDoc = (...a) => watchdogWrite(_fsUpdateDoc(...a));
 import { isAdmin } from '../data/staff';
-import { SAUCE_URGENCY_BY_ID } from '../data/sauces';
+import { SAUCE_URGENCY_BY_ID, rolledSauceRequests, sauceDayKey } from '../data/sauces';
+import { toast } from '../toast';
 
 export default function SauceLogBohBanner({ language, staffName, staffList, storeLocation, onOpenSauceLog }) {
     const isEs = language === 'es';
@@ -37,7 +38,7 @@ export default function SauceLogBohBanner({ language, staffName, staffList, stor
         const unsub = onSnapshot(doc(db, 'ops', 'sauceLog_' + sauceLoc), (snap) => {
             if (snap.exists()) {
                 const d = snap.data();
-                setData({ sauces: d.sauces || [], requests: d.requests || {} });
+                setData({ sauces: d.sauces || [], requests: d.requests || {}, date: d.date });
             } else {
                 setData({ sauces: [], requests: {} });
             }
@@ -50,22 +51,30 @@ export default function SauceLogBohBanner({ language, staffName, staffList, stor
         [data.sauces]
     );
 
+    // Re-check the day once a minute so an iPad left open overnight drops
+    // yesterday's state at midnight (rolledSauceRequests) without a reload.
+    const [dayKey, setDayKey] = useState(() => sauceDayKey());
+    useEffect(() => {
+        const t = setInterval(() => { const k = sauceDayKey(); setDayKey(p => (p === k ? p : k)); }, 60000);
+        return () => clearInterval(t);
+    }, []);
+    const requests = useMemo(() => rolledSauceRequests(data.requests, data.date, dayKey), [data.requests, data.date, dayKey]);
     const pending = useMemo(() => {
-        return Object.entries(data.requests || {})
+        return Object.entries(requests)
             .filter(([id, r]) => r && r.status === 'pending' && sauceById[id])
             .map(([id, r]) => ({ id, sauce: sauceById[id], req: r }))
-            .sort((a, b) => {
-                const ra = SAUCE_URGENCY_BY_ID[a.req.urgency]?.rank ?? 99;
-                const rb = SAUCE_URGENCY_BY_ID[b.req.urgency]?.rank ?? 99;
-                return ra - rb || (a.req.requestedAt || '').localeCompare(b.req.requestedAt || '');
-            });
-    }, [data.requests, sauceById]);
+            // Oldest first: a new request lands at the BOTTOM instead of
+            // pushing every row down under a cook's finger (2026-12-12
+            // review). Urgency still shows on each chip + the border.
+            .sort((a, b) => (a.req.requestedAt || '').localeCompare(b.req.requestedAt || ''));
+    }, [requests, sauceById]);
 
     if (pending.length === 0) return null;
 
     const markMade = async (sauceId) => {
-        const cur = data.requests?.[sauceId];
+        const cur = requests?.[sauceId];
         if (!cur) return;
+        const ref = doc(db, 'ops', 'sauceLog_' + sauceLoc);
         try {
             // 2026-07-27 (audit) — dotted-path field updates like SauceLog's
             // markMade: writing the whole request from local state was a stale
@@ -77,12 +86,26 @@ export default function SauceLogBohBanner({ language, staffName, staffList, stor
                 ['requests.' + sauceId + '.completedAt']: new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
             });
-        } catch (e) { console.error('Banner mark made failed:', e); }
+            // No confirm on this screen — so an Undo for a wrong-row tap.
+            toast(tx('Marked made', 'Marcada como hecha'), {
+                actionLabel: tx('Undo', 'Deshacer'),
+                duration: 6000,
+                onAction: () => updateDoc(ref, {
+                    ['requests.' + sauceId + '.status']: 'pending',
+                    ['requests.' + sauceId + '.completedBy']: deleteField(),
+                    ['requests.' + sauceId + '.completedAt']: deleteField(),
+                    updatedAt: new Date().toISOString(),
+                }).catch(e => console.error('Banner undo failed:', e)),
+            });
+        } catch (e) {
+            console.error('Banner mark made failed:', e);
+            toast(tx('Could not save — try again', 'No se pudo guardar — intenta de nuevo'), { kind: 'error' });
+        }
     };
 
     // Highest urgency on the panel — colors the border so a "today" request
     // catches the cook's eye even at a glance.
-    const topUrgency = pending[0]?.req?.urgency;
+    const topUrgency = pending.reduce((best, p) => ((SAUCE_URGENCY_BY_ID[p.req.urgency]?.rank ?? 99) < (SAUCE_URGENCY_BY_ID[best]?.rank ?? 99) ? p.req.urgency : best), 'next');
     const borderClass =
         topUrgency === 'today'    ? 'border-red-400'    :
         topUrgency === 'tomorrow' ? 'border-yellow-400' :

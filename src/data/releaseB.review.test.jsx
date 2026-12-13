@@ -538,14 +538,16 @@ describe('flag off: the page before any snapshot and on a cached copy is today\'
         expect(line()).toBe(null);
         expectAllOpen();
     });
-    it('− on a stash paint writes an absolute, as today', async () => {
+    // 2026-12-12: ± windows write increment() (two iPads counting the same
+    // item both land); only typed values write an absolute.
+    it('− on a stash paint writes −1 as an increment', async () => {
         putStash(stash());
         const r = await mountOnInventory();
         expect(line()).toBe(null);
         await act(async () => { fireEvent.click(row().minus); });
         expect(row().input.value).toBe('3');
         r.unmount();
-        expect(fake.batchUpdates.at(-1).data[`counts.${item.id}`]).toBe(3);
+        expect(fake.batchUpdates.at(-1).data[`counts.${item.id}`]).toEqual({ __op: 'inc', n: -1 });
     });
 });
 
@@ -567,7 +569,8 @@ describe('9. a + on a saved copy, then the server answers lower', () => {
         fake.batchUpdates.length = 0;
         await act(async () => { fireEvent.click(row().minus); });
         r.unmount();
-        expect(fake.batchUpdates.at(-1).data[`counts.${item.id}`]).toBe(2);
+        // −1 on the server's 3 = 2.
+        expect(fake.batchUpdates.at(-1).data[`counts.${item.id}`]).toEqual({ __op: 'inc', n: -1 });
     });
     it('flag on, stash: same', async () => {
         flagOn();
@@ -630,7 +633,7 @@ describe('9. a + on a saved copy, then the server answers lower', () => {
         expect(row().input.value).toBe('4');
         r.unmount();
     });
-    it('flag on: − in that same window writes from the server\'s count', async () => {
+    it('flag on: − in that same window nets out (+1 −1 = no change to the server\'s count)', async () => {
         flagOn();
         await mountOnInventory();
         await act(async () => { fire(INV, snap(withCount(4), { fromCache: true })); });
@@ -638,7 +641,19 @@ describe('9. a + on a saved copy, then the server answers lower', () => {
         await act(async () => { fire(INV, snap(withCount(2))); });
         await act(async () => { fireEvent.click(row().minus); });
         await waitWindow();
-        expect(fake.batchUpdates.map(b => b.data[`counts.${item.id}`])).toEqual([2]);
+        expect(fake.batchUpdates.map(b => b.data[`counts.${item.id}`])).toEqual([{ __op: 'inc', n: 0 }]);
+        expect(row().input.value).toBe('2');
+    });
+    it('a count saved below 0 shows 0, and the next + writes an exact 1 to repair it', async () => {
+        flagOn();
+        await mountOnInventory();
+        await act(async () => { fire(INV, snap(withCount(-1))); });
+        expect(row().input.value).toBe('0');
+        fake.batchUpdates.length = 0;
+        await act(async () => { fireEvent.click(row().plus); });
+        await waitWindow();
+        expect(fake.batchUpdates.map(b => b.data[`counts.${item.id}`])).toEqual([1]);
+        expect(row().input.value).toBe('1');
     });
     it('flag on: a tap landing right as the server answers counts from the server\'s number', async () => {
         flagOn();

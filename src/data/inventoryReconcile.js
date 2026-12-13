@@ -16,7 +16,9 @@
 //   'inc'  — the + button, written via FieldValue.increment. Release as soon as the
 //            server value is >= expected: a concurrent device can only push the count
 //            higher than our own contribution, never below it.
-//   'abs'  — text entry and the − button, written as a clamped absolute value.
+//   'dec'  — a window of +/− taps that went DOWN overall, written as a negative
+//            increment (2026-12-12). Release once the server is <= expected.
+//   'abs'  — typed entry (or counted down to 0), written as a clamped absolute.
 //            Release only on an exact server match.
 // Both modes also release after RELEASE_TIMEOUT_MS as a safety valve so a genuinely
 // failed or conflicting write can never pin a wrong value forever.
@@ -40,7 +42,7 @@ export function reconcileCounts(serverCounts, pending, now) {
         const p = pending[id];
         const s = Number(src[id] || 0);
         const expired = now - p.ts > RELEASE_TIMEOUT_MS;
-        const confirmed = p.mode === 'inc' ? s >= p.expected : s === p.expected;
+        const confirmed = p.mode === 'inc' ? s >= p.expected : p.mode === 'dec' ? s <= p.expected : s === p.expected;
         if (expired || confirmed) {
             delete pending[id]; // server caught up (or we gave up) — let the server value win
         } else {
@@ -66,7 +68,7 @@ export function reconcileCountsDetailed(serverCounts, pending, now) {
     for (const id of ids) {
         const p = pending[id];
         const s = Number(src[id] || 0);
-        const confirmed = p.mode === 'inc' ? s >= p.expected : s === p.expected;
+        const confirmed = p.mode === 'inc' ? s >= p.expected : p.mode === 'dec' ? s <= p.expected : s === p.expected;
         if (confirmed) confirmedIds.push(id);
         else if (now - p.ts > RELEASE_TIMEOUT_MS) expiredIds.push(id);
     }
@@ -108,4 +110,32 @@ export function planHoldsOnOpen(pending, { openWindowIds, tappedOnCopy, restored
         else plan.restored.push(id);
     }
     return plan;
+}
+
+/** Negative stored counts (racing − increments) read as 0. Same object back when none. */
+export function clampCounts(counts) {
+    const src = counts || {};
+    let out = null;
+    for (const [id, v] of Object.entries(src)) {
+        if (typeof v === 'number' && v < 0) { if (!out) out = { ...src }; out[id] = 0; }
+    }
+    return out || src;
+}
+
+/**
+ * next, but with prev's object for every key whose value is deep-equal, and
+ * prev itself back when nothing changed at all. For per-item maps (countMeta)
+ * so unchanged rows keep their identity across snapshots.
+ */
+export function reuseUnchanged(prev, next) {
+    const p = prev || {};
+    const n = next || {};
+    const out = {};
+    let same = Object.keys(p).length === Object.keys(n).length;
+    for (const [k, v] of Object.entries(n)) {
+        const old = p[k];
+        if (old !== undefined && (old === v || JSON.stringify(old) === JSON.stringify(v))) out[k] = old;
+        else { out[k] = v; same = false; }
+    }
+    return same ? p : out;
 }

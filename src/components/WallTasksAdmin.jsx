@@ -18,7 +18,7 @@ import {
     addWallTask,
     removeWallTask,
     updateWallTask,
-    moveWallTask,
+    moveWallTaskById,
     resetWallTasks,
 } from '../data/wallTasks';
 import { inferStaffSide } from '../data/assignedTasks';
@@ -103,7 +103,9 @@ export default function WallTasksAdmin({
     async function handleMove(fromIdx, dir) {
         const toIdx = fromIdx + dir;
         if (toIdx < 0 || toIdx >= items.length) return;
-        try { await moveWallTask(location, side, fromIdx, toIdx); }
+        const id = items[fromIdx]?.id;
+        if (!id) return;
+        try { await moveWallTaskById(location, side, id, dir); }
         catch (err) { console.warn('moveWallTask failed:', err); toast(isEs ? 'No se pudo guardar — revisa la conexión' : 'Could not save — check the connection', { kind: 'error' }); }
     }
 

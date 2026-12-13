@@ -12,10 +12,13 @@
 // Semantics per item window:
 //   • startPrev  = the count BEFORE the first tap of the window
 //   • latestNext = the count AFTER the most recent tap
-//   • mode       = 'inc' while every tap was '+' (write increment(latestNext -
-//                  startPrev): two devices counting at once both land);
-//                  'abs' once any '−' or typed value occurred (write the
-//                  clamped absolute — increment() has no floor)
+//   • mode       = 'inc' for a window of only +/− taps (write
+//                  increment(tapDelta): two devices counting at once both
+//                  land — a − no longer overwrites another iPad's +,
+//                  2026-12-12); 'abs' once a typed value occurred, or when
+//                  the window ends at 0 (write the clamped absolute —
+//                  increment() has no floor, and "counted down to none" is
+//                  an exact statement)
 //   • priorMeta  = the item's countMeta as of the window start (what the
 //                  contribution accounting must diff against)
 //   • ctx        = opaque caller context captured at the window start (the
@@ -56,7 +59,7 @@ export function createTapCoalescer({
                 prevCount: w.startPrev,
                 nextCount: w.latestNext,
                 tapDelta: w.tapDelta,
-                mode: w.hasNonInc ? 'abs' : 'inc',
+                mode: (w.hasAbs || !(Number(w.latestNext) > 0)) ? 'abs' : 'inc',
                 priorMeta: w.priorMeta,
                 ctx: w.ctx,
             });
@@ -76,12 +79,12 @@ export function createTapCoalescer({
         tap(itemId, { prevCount, nextCount, kind, priorMeta, ctx }) {
             let w = windows.get(itemId);
             if (!w) {
-                w = { startPrev: prevCount, latestNext: nextCount, hasNonInc: false, priorMeta, ctx, firstAt: now(), timer: null, tapDelta: 0 };
+                w = { startPrev: prevCount, latestNext: nextCount, hasAbs: false, priorMeta, ctx, firstAt: now(), timer: null, tapDelta: 0 };
                 windows.set(itemId, w);
             }
             w.latestNext = nextCount;
             w.tapDelta += (Number(nextCount) || 0) - (Number(prevCount) || 0);
-            if (kind !== 'inc') w.hasNonInc = true;
+            if (kind === 'abs') w.hasAbs = true;
             if (kind === 'abs') { fire(itemId); return; }
             arm(itemId, w);
         },
@@ -98,9 +101,9 @@ export function createTapCoalescer({
          */
         rebase(itemId, base) {
             const w = windows.get(itemId);
-            if (!w || w.hasNonInc) return null;
+            if (!w || w.hasAbs) return null;
             w.startPrev = base;
-            w.latestNext = base + w.tapDelta;
+            w.latestNext = Math.max(0, base + w.tapDelta);
             return w.latestNext;
         },
         /** Drop everything without flushing (unmount / store switch after a flush). */

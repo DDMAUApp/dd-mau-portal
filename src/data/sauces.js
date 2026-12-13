@@ -38,3 +38,34 @@ export const SAUCE_URGENCY = [
     { id: "next",     rank: 2, emoji: "🟢", labelEn: "Next",     labelEs: "Después",  chipBg: "bg-green-100 text-green-800 border-green-300" },
 ];
 export const SAUCE_URGENCY_BY_ID = Object.fromEntries(SAUCE_URGENCY.map(u => [u.id, u]));
+
+// ── Daily rollover (2026-12-12 review) ────────────────────────────────
+// The doc keeps a `date`. When it's older than today: yesterday's "made"
+// entries go, and still-pending "tomorrow" requests become "today" (their
+// day has come). Displays apply this right away (no waiting for the next
+// FOH submit); the stored doc is rolled in one transaction.
+const _sauceDayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' });
+export const sauceDayKey = (d = new Date()) => _sauceDayFmt.format(d);
+
+/** Requests as they should read today. Same object back when nothing changes. */
+export function rolledSauceRequests(requests, docDate, todayKey = sauceDayKey()) {
+    const reqs = requests || {};
+    if (!docDate || docDate === todayKey) return reqs;
+    const out = {};
+    for (const [id, r] of Object.entries(reqs)) {
+        if (!r || r.status !== 'pending') continue;
+        out[id] = r.urgency === 'tomorrow' ? { ...r, urgency: 'today' } : r;
+    }
+    return out;
+}
+
+/** Which stored entries a rollover deletes / promotes. null = already today. */
+export function planSauceRollover(requests, docDate, todayKey = sauceDayKey()) {
+    if (docDate === todayKey) return null;
+    const drop = [], promote = [];
+    for (const [id, r] of Object.entries(requests || {})) {
+        if (!r || r.status !== 'pending') drop.push(id);
+        else if (r.urgency === 'tomorrow') promote.push(id);
+    }
+    return { drop, promote };
+}

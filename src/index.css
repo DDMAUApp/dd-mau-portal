@@ -1528,21 +1528,25 @@ body.capacitor-native .ddmau-mobile-bottom-nav {
     padding-bottom: max(var(--safe-bottom-base, 0.75rem), env(safe-area-inset-bottom, 0px));
 }
 
-@keyframes flash-yellow {
-    0%, 100% { background-color: #fef9c3; border-color: #facc15; }
-    50% { background-color: #fef08a; border-color: #eab308; }
+/* Overdue / due-soon rows (2026-12-12 review): the row itself stays a static
+   color and only a translucent overlay fades in and out. Opacity animates on
+   the compositor; the old background+border keyframes repainted every
+   flashing row every frame, which lagged older iPads late in the day. */
+@keyframes task-flash-fade {
+    0%, 100% { opacity: 0; }
+    50% { opacity: 1; }
 }
-
-@keyframes flash-red {
-    0%, 100% { background-color: #fee2e2; border-color: #f87171; }
-    50% { background-color: #fecaca; border-color: #ef4444; }
+.task-flash-yellow, .task-flash-red { position: relative; }
+.task-flash-yellow { background-color: #fef9c3; border-color: #eab308; }
+.task-flash-red { background-color: #fee2e2; border-color: #ef4444; }
+.task-flash-yellow::after, .task-flash-red::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    animation: task-flash-fade 1.5s ease-in-out infinite; will-change: opacity;
 }
-
-.task-flash-yellow { animation: flash-yellow 1.5s ease-in-out infinite; }
-.task-flash-red { animation: flash-red 1s ease-in-out infinite; }
+.task-flash-yellow::after { background: rgba(250, 204, 21, 0.28); }
+.task-flash-red::after { background: rgba(248, 113, 113, 0.30); animation-duration: 1s; }
 @media (prefers-reduced-motion: reduce) {
-    .task-flash-yellow { animation: none; background-color: #fef9c3; border-color: #facc15; }
-    .task-flash-red { animation: none; background-color: #fee2e2; border-color: #ef4444; }
+    .task-flash-yellow::after, .task-flash-red::after { animation: none; opacity: 0; }
 }
 
 /* 2026-05-27 — animate-fade-in-up for the floating chat-attach

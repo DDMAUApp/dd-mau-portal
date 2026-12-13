@@ -32,13 +32,13 @@ describe('createTapCoalescer', () => {
         advance(400);
         expect(flushes).toEqual([{ id: 'eggs', prevCount: 3, nextCount: 8, tapDelta: 5, mode: 'inc', priorMeta: { by: 'A' }, ctx: undefined }]);
     });
-    it('a − tap anywhere in the window makes the flush absolute (clamped by the caller)', () => {
+    it('a − tap in the window stays an increment (no overwrite of another iPad’s +)', () => {
         const { c, flushes, advance } = harness();
         c.tap('eggs', { prevCount: 3, nextCount: 4, kind: 'inc' });
         c.tap('eggs', { prevCount: 4, nextCount: 5, kind: 'inc' });
         c.tap('eggs', { prevCount: 5, nextCount: 4, kind: 'dec' });
         advance(400);
-        expect(flushes[0]).toMatchObject({ prevCount: 3, nextCount: 4, mode: 'abs' });
+        expect(flushes[0]).toMatchObject({ prevCount: 3, nextCount: 4, tapDelta: 1, mode: 'inc' });
     });
     it('the window re-arms on every tap but the hard cap forces a flush', () => {
         const { c, flushes, advance } = harness();
@@ -112,7 +112,7 @@ describe('tapDelta — the device\'s own contribution, independent of the on-scr
         c.tap('eggs', { prevCount: 4, nextCount: 3, kind: 'dec' });
         c.tap('eggs', { prevCount: 3, nextCount: 4, kind: 'inc' });
         advance(400);
-        expect(flushes[0]).toMatchObject({ tapDelta: 1, mode: 'abs', nextCount: 4 });
+        expect(flushes[0]).toMatchObject({ tapDelta: 1, mode: 'inc', nextCount: 4 });
     });
 });
 
@@ -131,10 +131,22 @@ describe('rebase (Release B)', () => {
         c.flushNow('x');
         expect(flushed[0]).toMatchObject({ prevCount: 2, nextCount: 4, tapDelta: 2, mode: 'inc' });
     });
-    it('does nothing with no window, or one with a non-increment tap', () => {
+    it('does nothing with no window, or one with a typed value', () => {
         const { c } = coalescer();
         expect(c.rebase('x', 2)).toBe(null);
         c.tap('x', { prevCount: 4, nextCount: 3, kind: 'dec' });
-        expect(c.rebase('x', 2)).toBe(null);
+        expect(c.rebase('x', 2)).toBe(1);          // −1 rides along on the real count
+        c.flushNow('x');
+        c.tap('y', { prevCount: 4, nextCount: 9, kind: 'abs' });
+        expect(c.rebase('y', 2)).toBe(null);
+    });
+    it('a window that ends at 0 writes an exact 0; − below the real count never goes negative', () => {
+        const { c, flushed } = coalescer();
+        c.tap('z', { prevCount: 1, nextCount: 0, kind: 'dec' });
+        c.flushNow('z');
+        expect(flushed.at(-1)).toMatchObject({ mode: 'abs', nextCount: 0 });
+        c.tap('w', { prevCount: 3, nextCount: 2, kind: 'dec' });
+        c.tap('w', { prevCount: 2, nextCount: 1, kind: 'dec' });
+        expect(c.rebase('w', 1)).toBe(0);
     });
 });

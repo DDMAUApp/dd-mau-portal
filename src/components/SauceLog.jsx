@@ -43,7 +43,8 @@ const setDoc = (...a) => watchdogWrite(_fsSetDoc(...a));
 const updateDoc = (...a) => watchdogWrite(_fsUpdateDoc(...a));
 const addDoc = (...a) => watchdogWrite(_fsAddDoc(...a));
 import { isAdmin } from '../data/staff';
-import { DEFAULT_SAUCES, SAUCE_URGENCY, SAUCE_URGENCY_BY_ID } from '../data/sauces';
+import { DEFAULT_SAUCES, SAUCE_URGENCY, SAUCE_URGENCY_BY_ID, rolledSauceRequests, planSauceRollover } from '../data/sauces';
+import { toast } from '../toast';
 // 2026-05-27 Batch F — Apple-HIG page header. Visual only.
 import { Soup, Settings as SettingsIcon } from 'lucide-react';
 import { PageHeader } from '../v2/PageShell';
@@ -84,6 +85,7 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
     const [loading, setLoading] = useState(true);
     const [requestModal, setRequestModal] = useState(null); // { sauce } when picking
     const [editList, setEditList] = useState(false);        // admin edit panel toggle
+    const editorDirtyRef = useRef(false);
 
     // 2026-07-27 (audit) — normalize both → webster, same idiom as
     // Eighty6Dashboard's docKey. Admins viewing "Both" used to read/write a
@@ -96,8 +98,17 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
         const unsub = onSnapshot(docRef, (snap) => {
             if (snap.exists()) {
                 const data = snap.data();
-                // Daily rollover — if the doc is from yesterday, archive it.
-                // Skipped here to keep V1 simple; handled on next FOH request.
+                // Daily rollover — the first device to see yesterday's doc
+                // from the SERVER rolls it (one transaction, re-checks the
+                // date, so several devices doing it at once is harmless).
+                if (!snap.metadata?.fromCache && data.date && data.date !== getTodayKey() && rolledForRef.current !== data.date) {
+                    rolledForRef.current = data.date;
+                    watchdogTransaction(runTransaction(db, async (t) => {
+                        const cur = await t.get(docRef);
+                        if (!cur.exists()) return;
+                        rollInTxn(t, cur.data() || {}, getTodayKey());
+                    }), undefined, { label: 'sauceLog:rollover' }).catch(e => { rolledForRef.current = null; console.warn('SauceLog rollover failed:', e); });
+                }
                 setDocData({
                     sauces: Array.isArray(data.sauces) && data.sauces.length > 0 ? data.sauces : DEFAULT_SAUCES,
                     requests: data.requests || {},
@@ -132,36 +143,28 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
         return unsub;
     }, [docRef]);
 
-    // Daily rollover — if the doc's date is older than today, archive completed
-    // requests and clear pending ones older than 24h. Triggered by any request.
-    const ensureDailyDoc = async () => {
-        const todayKey = getTodayKey();
-        if (doc_data.date && doc_data.date !== todayKey) {
-            // Archive yesterday's snapshot.
-            try {
-                // (sauceLoc, not storeLocation — keep archive keyed like the live doc.)
-                await setDoc(doc(db, "sauceLogHistory_" + sauceLoc, doc_data.date), {
-                    requests: doc_data.requests || {},
-                    sauces: doc_data.sauces || [],
-                    date: doc_data.date,
-                    archivedAt: new Date().toISOString(),
-                    version: SAUCELOG_VERSION,
-                });
-            } catch (e) { console.warn('SauceLog archive failed:', e); }
-            // 2026-07-27 (audit, data loss) — rollover used to write
-            // requests:{} and WIPE still-pending requests, including
-            // urgency-'tomorrow' ones that are due TODAY. Keep every
-            // pending entry (drop only 'made'), and promote 'tomorrow'
-            // → 'today' since their due day has arrived.
-            const carried = {};
-            for (const [id, r] of Object.entries(doc_data.requests || {})) {
-                if (!r || r.status !== 'pending') continue;
-                carried[id] = r.urgency === 'tomorrow' ? { ...r, urgency: 'today' } : r;
-            }
-            try {
-                await updateDoc(docRef, { requests: carried, date: todayKey, updatedAt: new Date().toISOString() });
-            } catch (e) { console.warn('SauceLog rollover failed:', e); }
+    // Daily rollover inside a transaction: archive yesterday's doc (doc id =
+    // its date, so repeating it is harmless), drop yesterday's "made"
+    // entries and promote pending "tomorrow" → "today" with dotted paths —
+    // never a whole-map write from local state. `skipId` = the sauce being
+    // requested in the same transaction (its path is written separately).
+    const rolledForRef = useRef(null);
+    const rollInTxn = (t, d, todayKey, skipId = null) => {
+        const plan = planSauceRollover(d.requests, d.date, todayKey);
+        if (!plan) return {};
+        if (d.date) {
+            t.set(doc(db, "sauceLogHistory_" + sauceLoc, d.date), {
+                requests: d.requests || {}, sauces: d.sauces || [], date: d.date,
+                archivedAt: new Date().toISOString(), version: SAUCELOG_VERSION,
+            });
         }
+        const upd = {};
+        for (const id of plan.drop) if (id !== skipId) upd[`requests.${id}`] = deleteField();
+        for (const id of plan.promote) if (id !== skipId) upd[`requests.${id}.urgency`] = 'today';
+        upd.date = todayKey;
+        upd.updatedAt = new Date().toISOString();
+        if (!skipId) t.update(docRef, upd);
+        return upd;
     };
 
     // Resolve who to ping when an urgent (today) request comes in.
@@ -187,33 +190,34 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
     // non-urgent get different titles + emoji so the manager can
     // triage from the lock screen.
     const notifyManagers = async (sauce, batches, urgency) => {
-        const sauceName = isEs ? sauce.nameEs : sauce.nameEn;
         const isUrgent = urgency === 'today';
         const urgencyLabel = SAUCE_URGENCY_BY_ID[urgency];
-        const urgencyText = isEs ? urgencyLabel?.labelEs : urgencyLabel?.labelEn;
-        const title = isUrgent
-            ? (isEs ? `🚨 Salsa urgente: ${sauceName}` : `🚨 Urgent sauce: ${sauceName}`)
-            : (isEs ? `🥢 Nueva salsa: ${sauceName}` : `🥢 New sauce request: ${sauceName}`);
-        const body = isUrgent
-            ? (isEs
-                ? `${staffName} pide ${batches} ${batches === 1 ? 'lote' : 'lotes'} para HOY.`
-                : `${staffName} needs ${batches} ${batches === 1 ? 'batch' : 'batches'} TODAY.`)
-            : (isEs
-                ? `${staffName} pide ${batches} ${batches === 1 ? 'lote' : 'lotes'} para ${urgencyText || 'pronto'}.`
-                : `${staffName} needs ${batches} ${batches === 1 ? 'batch' : 'batches'} for ${urgencyText || 'soon'}.`);
+        const n = batches === 1;
+        const titleEn = isUrgent ? `🚨 Urgent sauce: ${sauce.nameEn}` : `🥢 New sauce request: ${sauce.nameEn}`;
+        const titleEs = isUrgent ? `🚨 Salsa urgente: ${sauce.nameEs || sauce.nameEn}` : `🥢 Nueva salsa: ${sauce.nameEs || sauce.nameEn}`;
+        const bodyEn = isUrgent
+            ? `${staffName} needs ${batches} ${n ? 'batch' : 'batches'} TODAY.`
+            : `${staffName} needs ${batches} ${n ? 'batch' : 'batches'} for ${urgencyLabel?.labelEn || 'soon'}.`;
+        const bodyEs = isUrgent
+            ? `${staffName} pide ${batches} ${n ? 'lote' : 'lotes'} para HOY.`
+            : `${staffName} pide ${batches} ${n ? 'lote' : 'lotes'} para ${urgencyLabel?.labelEs || 'pronto'}.`;
         const link = '/operations/sauce';
-        await Promise.all(urgentNotifyTargets.map(forStaff =>
-            addDoc(collection(db, 'notifications'), {
+        // Each manager gets their OWN language (was: the requester's).
+        const langOf = new Map((staffList || []).map(s => [s.name, s.preferredLanguage]));
+        await Promise.all(urgentNotifyTargets.map(forStaff => {
+            const es = langOf.get(forStaff) === 'es';
+            return addDoc(collection(db, 'notifications'), {
                 forStaff,
                 type: isUrgent ? 'sauce_urgent' : 'sauce_request',
-                title,
-                body,
+                title: es ? titleEs : titleEn,
+                body: es ? bodyEs : bodyEn,
+                titleEn, titleEs, bodyEn, bodyEs,
                 link,
                 createdAt: serverTimestamp(),
                 read: false,
                 createdBy: staffName,
-            }).catch(e => console.warn('Sauce notify failed (non-fatal):', e))
-        ));
+            }).catch(e => console.warn('Sauce notify failed (non-fatal):', e));
+        }));
     };
 
     // Submit a new request OR update an existing one for this sauce.
@@ -228,7 +232,6 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
         finally { submittingRef.current.delete(sauce.id); }
     };
     const submitRequestInner = async (sauce, batches, urgency) => {
-        await ensureDailyDoc();
         const now = new Date();
         const request = {
             batches,
@@ -241,31 +244,35 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
         //   • brand-new request for this sauce, OR
         //   • re-opened from a 'made' state (FOH needs more), OR
         //   • urgency was bumped UP (next/tomorrow → today, or next → tomorrow).
-        // We don't ping for harmless edits like raising the batch count or
-        // editing on the same urgency level — that would be noise.
-        const prev = doc_data.requests?.[sauce.id];
-        const isBrandNew = !prev || prev.status === 'made';
-        const prevRank = prev && prev.status === 'pending'
-            ? (SAUCE_URGENCY_BY_ID[prev.urgency]?.rank ?? 99)
-            : 99;
-        const newRank = SAUCE_URGENCY_BY_ID[urgency]?.rank ?? 99;
-        const wasBumpedUp = !isBrandNew && newRank < prevRank;
-        const shouldNotify = isBrandNew || wasBumpedUp;
+        // Decided from the LIVE doc inside the transaction (rolled to today),
+        // so two devices at opening can't both ping or erase each other.
+        let shouldNotify = false;
         try {
-            await updateDoc(docRef, {
-                [`requests.${sauce.id}`]: request,
-                updatedAt: now.toISOString(),
-                date: getTodayKey(),
-            });
+            await watchdogTransaction(runTransaction(db, async (t) => {
+                const cur = await t.get(docRef);
+                const todayKey = getTodayKey();
+                if (!cur.exists()) {
+                    t.set(docRef, {
+                        sauces: doc_data.sauces || DEFAULT_SAUCES,
+                        requests: { [sauce.id]: request },
+                        date: todayKey, updatedAt: now.toISOString(), version: SAUCELOG_VERSION,
+                    });
+                    shouldNotify = true;
+                    return;
+                }
+                const d = cur.data() || {};
+                const prev = rolledSauceRequests(d.requests, d.date, todayKey)[sauce.id];
+                const isBrandNew = !prev || prev.status === 'made';
+                const prevRank = prev && prev.status === 'pending' ? (SAUCE_URGENCY_BY_ID[prev.urgency]?.rank ?? 99) : 99;
+                const newRank = SAUCE_URGENCY_BY_ID[urgency]?.rank ?? 99;
+                shouldNotify = isBrandNew || newRank < prevRank;
+                const upd = rollInTxn(t, d, todayKey, sauce.id);
+                t.update(docRef, { ...upd, [`requests.${sauce.id}`]: request, updatedAt: now.toISOString(), date: todayKey });
+            }), undefined, { label: 'sauceLog:request' });
         } catch (e) {
-            // Doc might not exist — seed.
-            await setDoc(docRef, {
-                sauces: doc_data.sauces || DEFAULT_SAUCES,
-                requests: { [sauce.id]: request },
-                date: getTodayKey(),
-                updatedAt: now.toISOString(),
-                version: SAUCELOG_VERSION,
-            }, { merge: true });
+            console.error('Sauce request failed:', e);
+            toast(tx('Could not send the request — check the connection and try again', 'No se pudo enviar — revisa la conexión e intenta de nuevo'), { kind: 'error' });
+            return;
         }
         if (shouldNotify && urgentNotifyTargets.length > 0) {
             // Fire-and-forget — don't block the modal close on notification.
@@ -360,7 +367,7 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
     };
 
     // ── Derived: pending vs made, sorted ────────────────────────────────
-    const requests = doc_data.requests || {};
+    const requests = useMemo(() => rolledSauceRequests(doc_data.requests, doc_data.date, getTodayKey()), [doc_data.requests, doc_data.date]);
     const sauces = doc_data.sauces || DEFAULT_SAUCES;
     const sauceById = useMemo(() => Object.fromEntries(sauces.map(s => [s.id, s])), [sauces]);
     const pending = useMemo(() => {
@@ -394,7 +401,12 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
                     `${pending.length} pendientes · ${made.length} hechas hoy · ${mySide.toUpperCase()}`,
                 )}
                 actions={adminUser && (
-                    <button onClick={() => setEditList(!editList)}
+                    <button onClick={() => {
+                        // "Done" used to silently throw away unsaved edits.
+                        if (editList && editorDirtyRef.current && !confirm(tx('You have unsaved changes to the sauce list. Close without saving?', 'Tienes cambios sin guardar. ¿Cerrar sin guardar?'))) return;
+                        editorDirtyRef.current = false;
+                        setEditList(!editList);
+                    }}
                         className="glass-button-apple inline-flex items-center gap-1.5 px-3 py-1.5 text-xs">
                         <SettingsIcon size={14} strokeWidth={2.25} aria-hidden="true" />
                         {editList ? tx('Done', 'Listo') : tx('Edit list', 'Editar')}
@@ -404,7 +416,7 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
 
             {/* Admin: edit sauce list */}
             {editList && adminUser && (
-                <SauceListEditor sauces={sauces} onSave={saveSauceList} isEs={isEs} />
+                <SauceListEditor sauces={sauces} onSave={(d) => { editorDirtyRef.current = false; saveSauceList(d); }} onDirty={(v) => { editorDirtyRef.current = v; }} isEs={isEs} />
             )}
 
             {/* PENDING panel — visible to everyone, sorted by urgency */}
@@ -663,9 +675,10 @@ function RequestModal({ sauce, current, onClose, onSubmit, isEs }) {
 }
 
 // ── SauceListEditor (admin) ───────────────────────────────────────────────
-function SauceListEditor({ sauces, onSave, isEs }) {
+function SauceListEditor({ sauces, onSave, onDirty, isEs }) {
     const tx = (en, es) => (isEs ? es : en);
     const [draft, setDraft] = useState(sauces);
+    useEffect(() => { onDirty?.(draft !== sauces); }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
     const [newName, setNewName] = useState('');
 
     const updateField = (idx, field, value) => {

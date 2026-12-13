@@ -153,7 +153,9 @@ export const InventoryLocationJumpBar = memo(function InventoryLocationJumpBar({
                                     : 'bg-white text-mint-800 border-mint-200 hover:bg-mint-50'}`}>
                             {bubbleLabel(s.key, isEs)}
                             <span className={`ml-1 font-semibold tabular-nums ${on ? 'text-white/85' : 'text-dd-text-2'}`}>
-                                {s.counted > 0 ? `${s.counted}/${s.total}` : s.total}
+                                {/* Always "n/total" (0/12 before counting) — going from "12" to
+                                    "1/12" widened the bubble and could re-wrap the bar. */}
+                                {`${s.counted}/${s.total}`}
                             </span>
                         </button>
                     );

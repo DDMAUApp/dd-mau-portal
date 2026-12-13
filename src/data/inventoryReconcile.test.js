@@ -40,3 +40,36 @@ describe('return shape is stable on every path (the listener destructures all th
     });
 });
 
+
+describe('clampCounts', () => {
+    it('negatives read as 0; untouched maps come back as the same object', async () => {
+        const { clampCounts } = await import('./inventoryReconcile');
+        const ok = { a: 1, b: 0 };
+        expect(clampCounts(ok)).toBe(ok);
+        expect(clampCounts({ a: -1, b: 2 })).toEqual({ a: 0, b: 2 });
+    });
+});
+
+describe("'dec' holds (− taps written as increments)", () => {
+    it('hold while the server is still above, release once at/below', async () => {
+        const { reconcileCounts } = await import('./inventoryReconcile');
+        const pending = { a: { expected: 4, ts: 0, mode: 'dec' } };
+        expect(reconcileCounts({ a: 5 }, pending, 1)).toEqual({ a: 4 });
+        expect(pending.a).toBeTruthy();
+        expect(reconcileCounts({ a: 4 }, pending, 2)).toEqual({ a: 4 });
+        expect(pending.a).toBeUndefined();
+    });
+});
+
+describe('reuseUnchanged', () => {
+    it('keeps old objects for equal entries, prev itself when nothing changed', async () => {
+        const { reuseUnchanged } = await import('./inventoryReconcile');
+        const prev = { a: { by: 'X', who: { x: { q: 1 } } }, b: { by: 'Y' } };
+        const same = reuseUnchanged(prev, JSON.parse(JSON.stringify(prev)));
+        expect(same).toBe(prev);
+        const next = reuseUnchanged(prev, { a: { by: 'X', who: { x: { q: 1 } } }, b: { by: 'Z' } });
+        expect(next.a).toBe(prev.a);
+        expect(next.b).toEqual({ by: 'Z' });
+        expect(reuseUnchanged(prev, { a: prev.a })).toEqual({ a: prev.a });
+    });
+});
