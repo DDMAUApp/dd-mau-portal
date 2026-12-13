@@ -23,7 +23,7 @@ import { toast } from '../toast';
 import { printViaNative } from '../capacitor-bridge';
 import ModalPortal from './ModalPortal';
 import {
-    snapshotPicks, planRestore, weekChipKeys, plannedCountByWeek,
+    snapshotPicks, planRestore, weekChipKeys, plannedCountByWeek, archivedMadeRows,
     unitLabel, PREP_SECTIONS, SEED_VERSION, buildSeedItems, seedUpgradeItems, newItemId, sectionOf,
     chiDayKey, addDays, weekDays, planWeekStart, openDaysFrom, weekdayShort, monthDay, dayLabel, relDayLabel, weekRangeLabel,
     stampLine, normalizeItems, normalizePick, normalizePicks, groupBySection, matchesSearch,
@@ -283,27 +283,11 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
             return 0;
         }
     }, [ref, staffName, tx]);
-    const saveOnly = async (wk) => {
-        const res = await saveToHistory({ kind: 'save', weekKey: wk });
-        if (res) toast(tx(`Saved to history (${res.snap.count} items) — the list stays as it is`, `Guardado en historial (${res.snap.count}) — la lista se queda igual`));
-        else if (!Object.keys(live.current.picks).length) toast(tx('Nothing marked to save', 'Nada marcado para guardar'));
-    };
-    const saveAndClear = async (wk) => {
-        const n = Object.keys(live.current.picks).length;
-        if (!n) { toast(tx('Nothing marked to clear', 'Nada marcado')); return; }
-        if (!window.confirm(tx(`Save all ${n} marked item(s) to history and clear To prep for a fresh start?`, `¿Guardar los ${n} marcados en el historial y limpiar Por hacer?`))) return;
-        const res = await saveToHistory({ kind: 'clear', clear: true, weekKey: wk });
-        if (!res) return;
-        toast(tx(`Saved ${res.snap.count} to history and cleared`, `${res.snap.count} guardados y limpiado`), {
-            actionLabel: tx('Undo', 'Deshacer'),
-            onAction: () => restoreSnapshot(res.snap),
-            duration: 8000,
-        });
-    };
     const clearMade = async (ids, wk) => {
         if (!ids.length) return;
         if (!window.confirm(tx(`Take the ${ids.length} finished item(s) off To prep? (They go to history.)`, `¿Quitar ${ids.length} terminado(s) de Por hacer? (Van al historial.)`))) return;
         const res = await saveToHistory({ kind: 'made', clear: true, onlyIds: ids, weekKey: wk });
+        if (res) setArchived(a => [{ id: res.id, kind: 'made', ...res.snap }, ...(a || [])]);
         if (res) toast(tx(`Cleared ${res.snap.count} made`, `${res.snap.count} quitados`), {
             actionLabel: tx('Undo', 'Deshacer'), onAction: () => restoreSnapshot(res.snap), duration: 6000,
         });
@@ -330,6 +314,21 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
 
     const filtered = useMemo(() => items.filter(i => matchesSearch(i, searchQ)), [items, searchQ]);
     const groups = useMemo(() => groupBySection(filtered, { showEmpty: !searchQ.trim() }), [filtered, searchQ]);
+
+    // Made-and-cleared items from History, so past weeks on the calendar
+    // still show what got made (scroll back = history). Loaded once per
+    // store when To prep opens; Clear made adds to it locally.
+    const [archived, setArchived] = useState(null);
+    useEffect(() => { setArchived(null); }, [histCol]);
+    useEffect(() => {
+        if (view !== 'plan' || !histCol || archived !== null) return;
+        let alive = true;
+        getDocs(query(histCol, orderBy('savedAt', 'desc'), limit(60)))
+            .then(snap => { if (alive) setArchived(snap.docs.map(d => ({ id: d.id, ...d.data() }))); })
+            .catch(e => { console.warn('[prepPlan] made-history load failed:', e?.message); if (alive) setArchived([]); });
+        return () => { alive = false; };
+    }, [view, histCol, archived]);
+    const archivedRows = useMemo(() => archivedMadeRows(archived || [], pickedRows), [archived, pickedRows]);
 
     // ── Print ───────────────────────────────────────────────────────
     const doPrint = (html, name) => {
@@ -392,7 +391,7 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
                     togglePick, setNeed, setEditing, setAdding, nPicked, defaultSec, goPlan: () => setView('plan') }} />
             ) : (
                 <PlanView {...{ es, tx, rows: pickedRows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText,
-                    unpickItem, write, setAdding, defaultSec, goList: () => setView('list'), saveOnly, saveAndClear, clearMade }} />
+                    unpickItem, write, setAdding, defaultSec, goList: () => setView('list'), clearMade, archivedRows }} />
             )}
 
             {historyOpen && (
@@ -576,7 +575,7 @@ const STATUS_UI = {
     done: { en: 'Made ✓', es: 'Hecho ✓', cls: 'bg-green-100 text-green-800' },
 };
 
-function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText, unpickItem, write, setAdding, defaultSec, goList, saveOnly, saveAndClear, clearMade }) {
+function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText, unpickItem, write, setAdding, defaultSec, goList, clearMade, archivedRows }) {
     const sorted = useMemo(() => stableSortPicked(rows), [rows]);
     const attention = useMemo(() => {
         const c = { none: 0, late: 0, overdue: 0 };
@@ -584,6 +583,7 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
         return c;
     }, [rows, today]);
     const cal = useMemo(() => buildWeekCalendar(rows, weekKeys), [rows, weekKeys]);
+    const calArch = useMemo(() => buildWeekCalendar(archivedRows || [], weekKeys), [archivedRows, weekKeys]);
     const fillable = rows.filter(r => r.pick.need && !r.pick.days.length);
     const finished = rows.filter(r => pickStatus(r.pick, today) === 'done');
     const thisWeek = planWeekStart(today);
@@ -598,7 +598,7 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
     // Week strip (like the Schedule's week bar): a few weeks back, several
     // ahead, each with how many items have a prep day that week.
     const chips = useMemo(() => weekChipKeys(today, 2, 8, weekKey), [today, weekKey]);
-    const perWeek = useMemo(() => plannedCountByWeek(rows), [rows]);
+    const perWeek = useMemo(() => plannedCountByWeek([...rows, ...(archivedRows || [])]), [rows, archivedRows]);
     const stripRef = useRef(null);
     useEffect(() => {
         const el = stripRef.current?.querySelector(`[data-week="${weekKey}"]`);
@@ -654,13 +654,6 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
                 <button type="button" onClick={clearFinished} disabled={!finished.length}
                     className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line disabled:opacity-40">✓ {tx(`Clear ${finished.length} made`, `Quitar ${finished.length} hechos`)}</button>
                 <button type="button" onClick={() => setAdding({ sec: defaultSec, en: '', alsoPick: true })} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-dd-green text-white">＋ {tx('Add item', 'Agregar')}</button>
-                <div className="flex-1" />
-                <button type="button" onClick={() => saveOnly(weekKey)} disabled={!rows.length}
-                    title={tx('Keep a copy in History; the list stays as it is', 'Guarda una copia en el historial; la lista se queda')}
-                    className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line disabled:opacity-40">💾 {tx('Save', 'Guardar')}</button>
-                <button type="button" onClick={() => saveAndClear(weekKey)} disabled={!rows.length}
-                    title={tx('Save to History, then clear To prep for a fresh start', 'Guarda en el historial y limpia Por hacer')}
-                    className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-700 disabled:opacity-40">🧹 {tx('Save & clear', 'Guardar y limpiar')}</button>
             </div>
 
             {/* Always rendered (fixed height) so it never shifts the cards under a finger. */}
@@ -696,15 +689,17 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
                     {weekKeys.map(k => {
                         const c = cal[k];
                         const isToday = k === today;
-                        const made = c.prep.filter(r => r.pick.done[k]).length;
+                        const arch = calArch[k].prep;
+                        const made = c.prep.filter(r => r.pick.done[k]).length + arch.length;
+                        const total = c.prep.length + arch.length;
                         return (
                             <div key={k} className={`rounded-xl border bg-white overflow-hidden ${isToday ? 'border-amber-400 ring-2 ring-amber-300' : 'border-dd-line'} ${k < today ? 'opacity-75' : ''}`}>
                                 <div className={`px-2.5 py-1.5 flex items-center justify-between ${isToday ? 'bg-amber-100' : 'bg-dd-bg/50'} border-b border-dd-line`}>
                                     <span className="font-black text-[13px] text-dd-text">{weekdayShort(k, es)} <span className="font-bold text-dd-text-2">{monthDay(k)}</span>{isToday && <span className="ml-1 text-[10px] text-amber-800">· {tx('today', 'hoy')}</span>}</span>
-                                    <span className="text-[10px] font-bold text-dd-text-2 tabular-nums">{c.prep.length ? `${made}/${c.prep.length}` : ''}</span>
+                                    <span className="text-[10px] font-bold text-dd-text-2 tabular-nums">{total ? `${made}/${total}` : ''}</span>
                                 </div>
                                 <div className="p-1.5 space-y-1 min-h-[2.75rem]">
-                                    {c.prep.length === 0 && <div className="text-[11px] text-dd-text-2 text-center py-2">—</div>}
+                                    {total === 0 && <div className="text-[11px] text-dd-text-2 text-center py-2">—</div>}
                                     {c.prep.map(r => {
                                         const d = r.pick.done[k];
                                         return (
@@ -714,6 +709,17 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
                                                 {r.pick.qty && <span className="text-dd-text-2"> · {r.pick.qty}</span>}
                                                 {d && <span className="block text-[10px] text-green-800">{stampLine(d.by, d.atISO)}</span>}
                                             </button>
+                                        );
+                                    })}
+                                    {arch.map(r => {
+                                        const d = r.pick.done[k];
+                                        return (
+                                            <div key={r.id} title={tx('Made — already cleared off To prep (in History)', 'Hecho — ya quitado de Por hacer (en el historial)')}
+                                                className="w-full rounded-lg px-2 py-1.5 border text-[12px] leading-tight bg-green-50/60 border-green-200 text-green-900/80">
+                                                <span className="font-bold line-through">✓ {es ? r.item.es : r.item.en}</span>
+                                                {r.pick.qty && <span className="text-dd-text-2"> · {r.pick.qty}</span>}
+                                                {d && <span className="block text-[10px] text-green-800">{stampLine(d.by, d.atISO)}</span>}
+                                            </div>
                                         );
                                     })}
                                     {c.due.length > 0 && (
@@ -840,7 +846,7 @@ function HistoryModal({ es, tx, histCol, today, onClose, onRestore, onPrint }) {
             {entries === null ? (
                 <div className="text-sm text-dd-text-2 py-6 text-center">{tx('Loading…', 'Cargando…')}</div>
             ) : entries.length === 0 ? (
-                <div className="text-sm text-dd-text-2 py-6 text-center">{tx('Nothing saved yet. Use 💾 Save or 🧹 Save & clear on To prep.', 'Nada guardado. Usa 💾 Guardar o 🧹 Guardar y limpiar en Por hacer.')}</div>
+                <div className="text-sm text-dd-text-2 py-6 text-center">{tx('Nothing here yet. When you tap ✓ Clear made on To prep, those items are kept here.', 'Nada aún. Cuando tocas ✓ Quitar hechos en Por hacer, se guardan aquí.')}</div>
             ) : (
                 <div className="space-y-2 max-h-[65vh] overflow-y-auto -mx-1 px-1">
                     {entries.map(e => {

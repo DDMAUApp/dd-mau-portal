@@ -3581,6 +3581,11 @@ exports.validateOnboardingInvite = onCall(
             throw new HttpsError("not-found", "Hire record missing. Ask your manager.");
         }
         const hire = { id: hireSnap.id, ...hireSnap.data() };
+        // 2026-12-12 (Andrew): removed from the staff list → their onboarding
+        // link stops working, even an unexpired one.
+        if (hire.accessRevoked === true) {
+            throw new HttpsError("permission-denied", "This onboarding link has been turned off. Ask your manager if you think this is a mistake.", { revoked: true });
+        }
 
         // Mark invite as opened on first access. Non-blocking;
         // function still returns hire data even if this write fails.
@@ -3649,7 +3654,7 @@ exports.requestOnboardingLinkRenewal = onCall(
         if (!hireSnap.exists) return { ok: true };
         const hire = hireSnap.data() || {};
         // Finished or archived hires don't need a link.
-        if (hire.status === "archived" || hire.status === "complete") return { ok: true };
+        if (hire.status === "archived" || hire.status === "complete" || hire.accessRevoked === true) return { ok: true };
 
         const nowIso = new Date().toISOString();
         const name = String(hire.name || "A new hire").slice(0, 80);
@@ -3696,6 +3701,90 @@ exports.requestOnboardingLinkRenewal = onCall(
         }
         await Promise.all(ops);
         return { ok: true };
+    },
+);
+
+// ── revokeOnboardingOnStaffRemoval ────────────────────────────────
+// 2026-12-12 (Andrew): "if i remove someone make it so they cant even
+// login to there onboarding link anymore". Every staff removal writes a
+// /staff_archive doc (removeStaffRecord, one transaction with the roster
+// change), so this fires for removals from ANY device / app version.
+//   • find their onboarding hire(s): the roster record's onboardingHireId,
+//     a hire whose staffRecordId is their staff id, or a hire with the same
+//     name that was added to staff
+//   • stamp accessRevoked on the hire (validateOnboardingInvite refuses it;
+//     an open portal page shows "turned off")
+//   • DELETE every onboarding_invites link for that hire, so even the old
+//     direct-read fallback in the portal finds nothing
+// Restoring the person (archive.restored → true) clears accessRevoked;
+// links stay deleted — a manager resends one if they need it.
+async function findHiresForRemovedStaff(arch) {
+    const rec = arch.record || {};
+    const name = String(arch.name || rec.name || "").trim();
+    const staffId = arch.staffId ?? rec.id ?? null;
+    const ids = new Set();
+    if (rec.onboardingHireId) ids.add(String(rec.onboardingHireId));
+    if (staffId != null) {
+        const q = await db.collection("onboarding_hires").where("staffRecordId", "==", staffId).get();
+        q.forEach((d) => ids.add(d.id));
+    }
+    if (name) {
+        const q = await db.collection("onboarding_hires").where("name", "==", name).get();
+        // Same-name match only for hires that became staff (not a different
+        // person who happens to share the name and is still onboarding).
+        q.forEach((d) => { const h = d.data() || {}; if (h.staffCreatedAt || h.staffRecordId != null || h.status === "complete") ids.add(d.id); });
+    }
+    return { ids: [...ids], name };
+}
+exports.revokeOnboardingOnStaffRemoval = onDocumentWritten(
+    { document: "staff_archive/{archiveId}", region: "us-central1" },
+    async (event) => {
+        const before = event.data?.before?.exists ? event.data.before.data() : null;
+        const after = event.data?.after?.exists ? event.data.after.data() : null;
+        if (!after) return;
+        const created = !before;
+        const restoredNow = !!(before && !before.restored && after.restored);
+        if (!created && !restoredNow) return;
+        if (created && after.restored) return;
+        // Events can arrive out of order — act on the archive doc as it is
+        // NOW, so a late "removed" event can't undo a restore (or vice versa).
+        const curSnap = await db.doc(`staff_archive/${event.params.archiveId}`).get();
+        if (!curSnap.exists) return;
+        if (created && curSnap.data().restored) return;
+        if (restoredNow && !curSnap.data().restored) return;
+        const { ids, name } = await findHiresForRemovedStaff(after);
+        if (!ids.length) return;
+        // Never lock out someone who is (still / again) on the roster.
+        if (created && name) {
+            const list = ((await db.doc("config/staff").get()).data() || {}).list || [];
+            if (list.some((s) => s && String(s.name || "").trim() === name)) {
+                logger.info("revokeOnboarding: name still on roster, skipping", { archiveId: event.params.archiveId });
+                return;
+            }
+        }
+        const nowIso = new Date().toISOString();
+        for (const hireId of ids) {
+            const hireRef = db.doc(`onboarding_hires/${hireId}`);
+            const h = await hireRef.get();
+            if (!h.exists) continue;
+            if (created) {
+                const invites = await db.collection("onboarding_invites").where("hireId", "==", hireId).get();
+                const batch = db.batch();
+                batch.update(hireRef, { accessRevoked: true, accessRevokedAt: nowIso, accessRevokedReason: "staff_removed", accessRevokedBy: after.archivedBy || null });
+                invites.forEach((d) => batch.delete(d.ref));
+                await batch.commit();
+                await db.collection("onboarding_audits").add({
+                    action: "portal.access_revoked", hireId, reason: "staff_removed",
+                    archiveId: event.params.archiveId, linksDeleted: invites.size, createdAt: FieldValue.serverTimestamp(),
+                });
+                logger.info("revokeOnboarding: revoked", { hireId, linksDeleted: invites.size });
+            } else {
+                await hireRef.update({ accessRevoked: false, accessRestoredAt: nowIso });
+                await db.collection("onboarding_audits").add({
+                    action: "portal.access_restored", hireId, archiveId: event.params.archiveId, createdAt: FieldValue.serverTimestamp(),
+                });
+            }
+        }
     },
 );
 

@@ -189,3 +189,15 @@ describe('history helpers', () => {
         expect(weekChipKeys('2026-12-12', 2, 8)).toHaveLength(11);
     });
 });
+
+describe('archivedMadeRows', () => {
+    it('keeps only made days, skips days a live row shows, dedupes across entries', async () => {
+        const { archivedMadeRows } = await import('./prepPlan');
+        const e = { id: 'h1', kind: 'made', items: { a: { en: 'Peanut Sauce', sec: 'sauces' } },
+            picks: { a: { by: 'X', atISO: 't', days: { '2026-12-07': true, '2026-12-08': true }, done: { '2026-12-07': { by: 'X', atISO: 't' } } } } };
+        const rows = archivedMadeRows([e, { ...e, id: 'h2' }, { ...e, id: 'h3', kind: 'save' }], []);
+        expect(rows).toHaveLength(1);
+        expect(rows[0].pick.days).toEqual(['2026-12-07']);
+        expect(archivedMadeRows([e], [{ id: 'a', pick: { days: ['2026-12-07'] } }])).toEqual([]);
+    });
+});

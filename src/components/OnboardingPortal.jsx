@@ -103,6 +103,9 @@ export default function OnboardingPortal({ token, language = 'en' }) {
     // 2026-12-09: links expire after 1 week — an expired link gets its own
     // screen with a "Send me a new link" button instead of a dead end.
     const [linkExpired, setLinkExpired] = useState(false);
+    // 2026-12-12: removed from the staff list → link turned off (server
+    // refuses it; an already-open page flips to this via the live sync).
+    const [linkRevoked, setLinkRevoked] = useState(false);
     const [hire, setHire] = useState(null);
     const [hireId, setHireId] = useState(null);
     // Password gate: portal stays locked until the hire creates (first visit)
@@ -197,6 +200,11 @@ export default function OnboardingPortal({ token, language = 'en' }) {
                         throw new Error('Hire record missing. Ask your manager.');
                     }
                     const hire = { id: hireSnap.id, ...hireSnap.data() };
+                    if (hire.accessRevoked === true) {
+                        const err = new Error('This onboarding link has been turned off. Ask your manager if you think this is a mistake.');
+                        err.revoked = true;
+                        throw err;
+                    }
                     // Best-effort mark invite as opened (non-blocking).
                     if (!inv.used) {
                         updateDoc(doc(db, 'onboarding_invites', token), {
@@ -294,6 +302,7 @@ export default function OnboardingPortal({ token, language = 'en' }) {
             } catch (e) {
                 if (!alive) return;
                 setLinkExpired(!!(e?.expired || e?.details?.expired));
+                setLinkRevoked(!!(e?.revoked || e?.details?.revoked));
                 setStatus('error');
                 // HttpsError messages come back as `e.message` already
                 // user-friendly ("This invite has expired…" etc.).
@@ -323,6 +332,7 @@ export default function OnboardingPortal({ token, language = 'en' }) {
         const unsub = onSnapshot(doc(db, 'onboarding_hires', hireId), (snap) => {
             if (!snap.exists()) return;
             const d = snap.data();
+            if (d.accessRevoked === true) { setLinkRevoked(true); setStatus('error'); return; }
             setHire((prev) => (prev ? { ...prev, status: d.status, offerLetterBody: d.offerLetterBody, portalAuth: d.portalAuth } : prev));
         }, () => { /* permission/transient — ignore */ });
         return () => unsub();
@@ -461,6 +471,14 @@ export default function OnboardingPortal({ token, language = 'en' }) {
             {langSwitch}
             <p className="text-lg font-bold mb-1">{tx('Loading your onboarding…', 'Cargando tu onboarding…')}</p>
             <p className="text-xs text-gray-500">{tx('One sec.', 'Un segundo.')}</p>
+        </CenterCard>;
+    }
+    if (status === 'error' && linkRevoked) {
+        return <CenterCard>
+            {langSwitch}
+            <p className="text-4xl mb-2">🔒</p>
+            <p className="text-lg font-bold text-gray-800 mb-1">{tx('This link has been turned off', 'Este enlace fue desactivado')}</p>
+            <p className="text-sm text-gray-600">{tx('Ask your manager if you think this is a mistake.', 'Pregúntale a tu gerente si crees que es un error.')}</p>
         </CenterCard>;
     }
     if (status === 'error' && linkExpired) {

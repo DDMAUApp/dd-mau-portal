@@ -605,3 +605,28 @@ export function plannedCountByWeek(rows) {
     }
     return out;
 }
+
+/**
+ * Rows for items that were made and then cleared off To prep (kept in
+ * History), so scrolling back to a past week still shows what got made.
+ * Only "made" days are kept. Skips a day a live row already shows.
+ */
+export function archivedMadeRows(entries, liveRows) {
+    const liveDays = new Set();
+    for (const r of liveRows || []) for (const d of r.pick?.days || []) liveDays.add(`${r.id}|${d}`);
+    const seen = new Set();
+    const out = [];
+    for (const e of entries || []) {
+        if (e.kind !== 'made' && e.kind !== 'clear') continue;
+        for (const [id, p] of Object.entries(e.picks || {})) {
+            const pick = normalizePick(p);
+            const it = e.items?.[id];
+            if (!pick || !it) continue;
+            const days = pick.days.filter(d => pick.done[d] && !liveDays.has(`${id}|${d}`) && !seen.has(`${id}|${d}`));
+            if (!days.length) continue;
+            days.forEach(d => seen.add(`${id}|${d}`));
+            out.push({ id: `${e.id}:${id}`, archived: true, item: { id, en: it.en, es: it.es || it.en, sec: it.sec, unit: it.unit, order: 0 }, pick: { ...pick, days, need: null } });
+        }
+    }
+    return out;
+}

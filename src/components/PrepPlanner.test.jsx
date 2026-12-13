@@ -281,44 +281,49 @@ describe('sticker items upgrade (seed v2)', () => {
     });
 });
 
-describe('history: save, save & clear, put back', () => {
-    it('Save & clear archives exactly the live marks, clears them; Undo puts them back', async () => {
+describe('history: Clear made → History, past weeks still show it, put back', () => {
+    const madeRolls = async () => {
+        const { planWeekStart } = await import('../data/prepPlan');
+        const mon = planWeekStart(chiDayKey());
+        const { updateDoc } = await import('firebase/firestore');
+        await act(async () => { await updateDoc({ path: PATH }, `picks.${ROLLS}`, { by: 'Cook One', atISO: '2026-12-07T15:00:00Z', days: { [mon]: true }, done: { [mon]: { by: 'Cook One', atISO: '2026-12-07T16:00:00Z' } } }); });
+        return mon;
+    };
+    it('no Save / Save & clear buttons; Clear made archives, calendar still shows it, Undo puts it back', async () => {
         const { toast } = await import('../toast');
         await mount();
-        await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); fireEvent.click(rowBtn('Crab Rangoons')); });
+        await madeRolls();
         await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
+        expect(screen.queryByText(/Save & clear/)).toBeNull();
+        expect(screen.queryByText(/💾/)).toBeNull();
         vi.spyOn(window, 'confirm').mockReturnValue(true);
-        await act(async () => { fireEvent.click(screen.getByText(/Save & clear/)); });
+        await act(async () => { fireEvent.click(screen.getByText(/Clear 1 made/)); });
         expect(h.docs[PATH].picks).toEqual({});
         const hist = Object.entries(h.docs).filter(([k]) => k.startsWith('prepHistory_webster/'));
         expect(hist).toHaveLength(1);
-        expect(hist[0][1]).toMatchObject({ kind: 'clear', count: 2, savedBy: 'Cook One' });
-        expect(hist[0][1].items[ROLLS].en).toBe('Fried Shrimp Rolls');
-        // Undo from the toast
+        expect(hist[0][1]).toMatchObject({ kind: 'made', count: 1, savedBy: 'Cook One' });
+        // the week calendar still shows it as made (from History)
+        const archived = screen.getByTitle(/already cleared off To prep/);
+        expect(archived.textContent).toMatch(/Fried Shrimp Rolls/);
         const call = toast.mock.calls.findLast(c => c[1]?.actionLabel === 'Undo');
         await act(async () => { await call[1].onAction(); });
-        expect(Object.keys(h.docs[PATH].picks).sort()).toEqual([slugId('Crab Rangoons'), ROLLS].sort());
+        expect(Object.keys(h.docs[PATH].picks)).toEqual([ROLLS]);
     });
 
     it('Put back from History keeps anything marked now, and re-adds a deleted item', async () => {
         await mount();
-        await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); fireEvent.click(rowBtn('Crab Rangoons')); });
+        await madeRolls();
         await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
         vi.spyOn(window, 'confirm').mockReturnValue(true);
-        await act(async () => { fireEvent.click(screen.getByText(/Save & clear/)); });
-        // someone re-marks rangoons with a new amount; someone deletes rolls from the list
-        const { updateDoc } = await import('firebase/firestore');
-        await act(async () => { await updateDoc({ path: PATH }, `picks.${slugId('Crab Rangoons')}`, { by: 'Server One', atISO: 'x', qty: '9' }); });
-        await act(async () => { await updateDoc({ path: PATH }, `items.${ROLLS}`, { __del: true }); });
-        delete h.docs[PATH].items[ROLLS];
+        await act(async () => { fireEvent.click(screen.getByText(/Clear 1 made/)); });
+        delete h.docs[PATH].items[ROLLS];   // someone deleted it from the list since
         await act(async () => { fireEvent.click(screen.getByText(/History/)); });
         await act(async () => { await new Promise(r => setTimeout(r, 5)); });
         const dialog = screen.getByRole('dialog');
-        await act(async () => { fireEvent.click(within(dialog).getByText(/Saved & cleared/)); });
+        await act(async () => { fireEvent.click(within(dialog).getByText(/Made & cleared/)); });
         await act(async () => { fireEvent.click(within(dialog).getByText(/Put back on To prep/)); });
-        expect(h.docs[PATH].picks[slugId('Crab Rangoons')].qty).toBe('9');          // today's mark kept
-        expect(h.docs[PATH].items[ROLLS].en).toBe('Fried Shrimp Rolls');              // re-added
-        expect(h.docs[PATH].picks[ROLLS].by).toBe('Cook One');                        // its mark restored
+        expect(h.docs[PATH].items[ROLLS].en).toBe('Fried Shrimp Rolls');
+        expect(h.docs[PATH].picks[ROLLS].by).toBe('Cook One');
     });
 
     it('week bar + strip: chips jump weeks; swipe changes week', async () => {

@@ -86,6 +86,11 @@ const loadQRCode = () => import('qrcode').then(m => m.default || m);
 // "Link expired" = the link ran out while they still have forms to do.
 // Hires invited before this change have no inviteExpiresAt → no chip.
 function inviteLinkState(hire, status) {
+    // 2026-12-12: removed from staff → link turned off (server-side).
+    if (hire?.accessRevoked === true) {
+        return { en: '🔒 Link off — removed from staff', es: '🔒 Enlace desactivado — eliminado del personal',
+            tone: 'bg-gray-100 text-gray-700 border-gray-300' };
+    }
     if (hire?.linkRenewalRequestedAt) {
         return { en: '🔁 Needs new link', es: '🔁 Necesita enlace nuevo',
             tone: 'bg-red-50 text-red-700 border-red-200' };
@@ -439,9 +444,17 @@ export default function Onboarding({ language, staffName, staffList, storeLocati
                                 // received a working URL. Now we only stamp
                                 // the audit + open the sheet on success;
                                 // failure surfaces a toast.
+                                // Removed from staff → link was turned off. Resending is
+                                // the deliberate way to turn it back on, so ask first.
+                                if (selected.accessRevoked === true && !window.confirm(language === 'es'
+                                    ? `${selected.name} fue eliminado del personal y su enlace está desactivado. ¿Enviar un enlace nuevo y reactivar su acceso?`
+                                    : `${selected.name} was removed from staff, so their link is turned off. Send a new link and turn their access back on?`)) return;
                                 try {
                                     const token = makeInviteToken();
                                     const expiresAt = new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+                                    if (selected.accessRevoked === true) {
+                                        await updateDoc(doc(db, 'onboarding_hires', selected.id), { accessRevoked: false, accessRestoredAt: new Date().toISOString(), accessRestoredBy: staffName || 'admin' });
+                                    }
                                     await setDoc(doc(db, 'onboarding_invites', token), {
                                         hireId: selected.id,
                                         createdAt: new Date().toISOString(),
