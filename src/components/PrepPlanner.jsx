@@ -16,16 +16,17 @@
 // work the same list at once — like the inventory count.
 import { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue, memo } from 'react';
 import { db } from '../firebase';
-import { doc, onSnapshot, updateDoc, runTransaction, serverTimestamp, deleteField, FieldPath } from 'firebase/firestore';
+import { doc, collection, query, orderBy, limit, getDocs, onSnapshot, updateDoc, runTransaction, serverTimestamp, deleteField, FieldPath } from 'firebase/firestore';
 import { watchdogWrite, watchdogTransaction, resilientSnapshot } from '../data/firestoreRevive';
 import { LOCATION_LABELS } from '../data/staff';
 import { toast } from '../toast';
 import { printViaNative } from '../capacitor-bridge';
 import ModalPortal from './ModalPortal';
 import {
+    snapshotPicks, planRestore, weekChipKeys, plannedCountByWeek,
     unitLabel, PREP_SECTIONS, SEED_VERSION, buildSeedItems, seedUpgradeItems, newItemId, sectionOf,
     chiDayKey, addDays, weekDays, planWeekStart, openDaysFrom, weekdayShort, monthDay, dayLabel, relDayLabel, weekRangeLabel,
-    stampLine, normalizeItems, normalizePicks, groupBySection, matchesSearch,
+    stampLine, normalizeItems, normalizePick, normalizePicks, groupBySection, matchesSearch,
     pickStatus, suggestPrepDay, stableSortPicked, buildWeekCalendar,
     buildFullListHtml, buildPickedHtml, buildCalendarHtml,
 } from '../data/prepPlan';
@@ -230,6 +231,85 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
     };
     const deleteItem = (id) => write('delete-item', FP('items', id), deleteField(), FP('picks', id), deleteField());
 
+    // ── History: Save / Save & clear / Clear made / Put back ────────
+    // One transaction each, reading the LIVE doc, so what's archived is
+    // exactly what's cleared (a teammate's mark made a second earlier is
+    // in the history, never silently lost).
+    const histCol = useMemo(() => (loc ? collection(db, `prepHistory_${loc}`) : null), [loc]);
+    const saveToHistory = useCallback(async ({ kind, clear = false, onlyIds = null, weekKey: wk = null }) => {
+        if (!ref || !histCol) return null;
+        const hRef = doc(histCol);
+        try {
+            return await watchdogTransaction(runTransaction(db, async (t) => {
+                const s = await t.get(ref);
+                if (!s.exists()) return null;
+                const d = s.data() || {};
+                const snap = snapshotPicks(d.picks, d.items, onlyIds);
+                if (!snap.count) return null;
+                t.set(hRef, { ...snap, kind, weekKey: wk, location: loc, savedBy: staffName || '', savedAt: new Date().toISOString(), createdAt: serverTimestamp() });
+                if (clear) {
+                    const pairs = [];
+                    for (const id of Object.keys(snap.picks)) pairs.push(new FieldPath('picks', id), deleteField());
+                    t.update(ref, ...pairs, 'updatedAt', serverTimestamp(), 'updatedBy', staffName || '');
+                }
+                return { id: hRef.id, snap };
+            }), undefined, { label: 'prepPlan:history-' + kind });
+        } catch (e) {
+            console.warn('[prepPlan] history save failed:', e?.message);
+            toast(tx('Could not save — check the connection and try again', 'No se pudo guardar — revisa la conexión'), { kind: 'error' });
+            return null;
+        }
+    }, [ref, histCol, loc, staffName, tx]);
+    const restoreSnapshot = useCallback(async (snap) => {
+        if (!ref) return 0;
+        try {
+            const n = await watchdogTransaction(runTransaction(db, async (t) => {
+                const s = await t.get(ref);
+                if (!s.exists()) return 0;
+                const d = s.data() || {};
+                const plan = planRestore(snap, d.items, d.picks);
+                const pairs = [];
+                for (const [id, it] of Object.entries(plan.items)) pairs.push(new FieldPath('items', id), it);
+                for (const [id, p] of Object.entries(plan.picks)) pairs.push(new FieldPath('picks', id), p);
+                if (!pairs.length) return 0;
+                t.update(ref, ...pairs, 'updatedAt', serverTimestamp(), 'updatedBy', staffName || '');
+                return Object.keys(plan.picks).length;
+            }), undefined, { label: 'prepPlan:restore' });
+            toast(n ? tx(`Put back ${n} item(s)`, `${n} regresado(s)`) : tx('Nothing to put back — those items are already marked', 'Nada que regresar — ya están marcados'));
+            return n;
+        } catch (e) {
+            console.warn('[prepPlan] restore failed:', e?.message);
+            toast(tx('Could not put it back — check the connection', 'No se pudo regresar — revisa la conexión'), { kind: 'error' });
+            return 0;
+        }
+    }, [ref, staffName, tx]);
+    const saveOnly = async (wk) => {
+        const res = await saveToHistory({ kind: 'save', weekKey: wk });
+        if (res) toast(tx(`Saved to history (${res.snap.count} items) — the list stays as it is`, `Guardado en historial (${res.snap.count}) — la lista se queda igual`));
+        else if (!Object.keys(live.current.picks).length) toast(tx('Nothing marked to save', 'Nada marcado para guardar'));
+    };
+    const saveAndClear = async (wk) => {
+        const n = Object.keys(live.current.picks).length;
+        if (!n) { toast(tx('Nothing marked to clear', 'Nada marcado')); return; }
+        if (!window.confirm(tx(`Save all ${n} marked item(s) to history and clear To prep for a fresh start?`, `¿Guardar los ${n} marcados en el historial y limpiar Por hacer?`))) return;
+        const res = await saveToHistory({ kind: 'clear', clear: true, weekKey: wk });
+        if (!res) return;
+        toast(tx(`Saved ${res.snap.count} to history and cleared`, `${res.snap.count} guardados y limpiado`), {
+            actionLabel: tx('Undo', 'Deshacer'),
+            onAction: () => restoreSnapshot(res.snap),
+            duration: 8000,
+        });
+    };
+    const clearMade = async (ids, wk) => {
+        if (!ids.length) return;
+        if (!window.confirm(tx(`Take the ${ids.length} finished item(s) off To prep? (They go to history.)`, `¿Quitar ${ids.length} terminado(s) de Por hacer? (Van al historial.)`))) return;
+        const res = await saveToHistory({ kind: 'made', clear: true, onlyIds: ids, weekKey: wk });
+        if (res) toast(tx(`Cleared ${res.snap.count} made`, `${res.snap.count} quitados`), {
+            actionLabel: tx('Undo', 'Deshacer'), onAction: () => restoreSnapshot(res.snap), duration: 6000,
+        });
+    };
+    const [historyOpen, setHistoryOpen] = useState(false);
+
     // ── View state ──────────────────────────────────────────────────
     const VIEW_KEY = 'ddmau:prepPlanner:view';
     const [view, setView] = useState(() => { try { return localStorage.getItem(VIEW_KEY) === 'plan' ? 'plan' : 'list'; } catch { return 'list'; } });
@@ -287,6 +367,7 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
                     </button>
                 </div>
                 <div className="flex-1" />
+                <button type="button" onClick={() => setHistoryOpen(true)} className="glass-button-apple !px-3 !py-2 !text-xs">🕘 {tx('History', 'Historial')}</button>
                 <div className="relative">
                     <button type="button" onClick={() => setPrintOpen(o => !o)} className="glass-button-apple !px-3 !py-2 !text-xs" aria-haspopup="menu" aria-expanded={printOpen}>
                         🖨 {tx('Print', 'Imprimir')} ▾
@@ -311,9 +392,13 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
                     togglePick, setNeed, setEditing, setAdding, nPicked, defaultSec, goPlan: () => setView('plan') }} />
             ) : (
                 <PlanView {...{ es, tx, rows: pickedRows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText,
-                    unpickItem, write, setAdding, defaultSec, goList: () => setView('list') }} />
+                    unpickItem, write, setAdding, defaultSec, goList: () => setView('list'), saveOnly, saveAndClear, clearMade }} />
             )}
 
+            {historyOpen && (
+                <HistoryModal {...{ es, tx, histCol, today, onClose: () => setHistoryOpen(false), onRestore: restoreSnapshot,
+                    onPrint: (rows, when) => doPrint(buildPickedHtml({ rows, ...printArgs, title: when }), 'DD Mau Prep History') }} />
+            )}
             {adding && (
                 <AddItemModal es={es} tx={tx} today={today} initial={adding} onClose={() => setAdding(null)}
                     onAdd={(data) => { addItem(data, adding.alsoPick); setAdding(null); }} />
@@ -491,7 +576,7 @@ const STATUS_UI = {
     done: { en: 'Made ✓', es: 'Hecho ✓', cls: 'bg-green-100 text-green-800' },
 };
 
-function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText, unpickItem, write, setAdding, defaultSec, goList }) {
+function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText, unpickItem, write, setAdding, defaultSec, goList, saveOnly, saveAndClear, clearMade }) {
     const sorted = useMemo(() => stableSortPicked(rows), [rows]);
     const attention = useMemo(() => {
         const c = { none: 0, late: 0, overdue: 0 };
@@ -509,32 +594,73 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
         write('fill-days', ...pairs);
         toast(tx(`Set a prep day on ${fillable.length} — the day before each is needed`, `Día de prep puesto en ${fillable.length} — un día antes de cuando se necesita`));
     };
-    const clearFinished = () => {
-        if (!window.confirm(tx(`Take the ${finished.length} finished item(s) off To prep?`, `¿Quitar ${finished.length} terminado(s) de Por hacer?`))) return;
-        const pairs = [];
-        for (const r of finished) pairs.push(new FieldPath('picks', r.id), deleteField());
-        write('clear-finished', ...pairs);
+    const clearFinished = () => clearMade(finished.map(r => r.id), weekKey);
+    // Week strip (like the Schedule's week bar): a few weeks back, several
+    // ahead, each with how many items have a prep day that week.
+    const chips = useMemo(() => weekChipKeys(today, 2, 8, weekKey), [today, weekKey]);
+    const perWeek = useMemo(() => plannedCountByWeek(rows), [rows]);
+    const stripRef = useRef(null);
+    useEffect(() => {
+        const el = stripRef.current?.querySelector(`[data-week="${weekKey}"]`);
+        if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    }, [weekKey]);
+    // Swipe the calendar left/right to change weeks.
+    const swipe = useRef(null);
+    const onTouchStart = (e) => { const t = e.touches[0]; swipe.current = { x: t.clientX, y: t.clientY }; };
+    const onTouchEnd = (e) => {
+        const s0 = swipe.current; swipe.current = null;
+        if (!s0) return;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - s0.x, dy = t.clientY - s0.y;
+        if (Math.abs(dx) > 70 && Math.abs(dy) < 45) setWeekKey(addDays(weekKey, dx < 0 ? 7 : -7));
     };
+    const chipLabel = (k) => k === thisWeek ? tx('This week', 'Esta semana') : k === addDays(thisWeek, 7) ? tx('Next week', 'Próxima') : k === addDays(thisWeek, -7) ? tx('Last week', 'Pasada') : monthDay(k);
 
     return (
         <div className="space-y-3">
-            {/* Week nav + tools */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-                <button type="button" aria-label={tx('Previous week', 'Semana anterior')} onClick={() => setWeekKey(addDays(weekKey, -7))} className="w-9 h-9 rounded-lg bg-white border border-dd-line font-black">‹</button>
-                <div className="px-2 text-center min-w-[120px]">
-                    <div className="text-[14px] font-black text-dd-text leading-tight">{weekRangeLabel(weekKey, es)}</div>
-                    <div className="text-[10px] font-bold text-dd-text-2">{weekKey === thisWeek ? tx('This week · closed Sun', 'Esta semana · cerrado dom') : weekKey === addDays(thisWeek, 7) ? tx('Next week', 'Próxima semana') : weekKey < thisWeek ? tx('Earlier', 'Antes') : tx('Later', 'Después')}</div>
+            {/* Week bar — same feel as the Schedule's: ‹ range › + jump back. */}
+            <div className="flex items-center justify-between bg-white rounded-lg p-2 border border-dd-line">
+                <button type="button" aria-label={tx('Previous week', 'Semana anterior')} onClick={() => setWeekKey(addDays(weekKey, -7))}
+                    className="w-10 h-10 rounded-lg bg-dd-bg text-dd-text font-bold hover:bg-dd-sage-50">‹</button>
+                <div className="text-center">
+                    <div className="text-base font-bold text-dd-text leading-tight">{weekRangeLabel(weekKey, es)}</div>
+                    {weekKey === thisWeek ? (
+                        <div className="text-[10px] text-dd-green-700 font-bold uppercase tracking-wider mt-0.5">● {tx('This week · closed Sun', 'Esta semana · cerrado dom')}</div>
+                    ) : (
+                        <button type="button" onClick={() => setWeekKey(thisWeek)} className="text-[11px] text-dd-text-2 hover:text-dd-green-700 font-semibold mt-0.5">↺ {tx('Jump to this week', 'Ir a esta semana')}</button>
+                    )}
                 </div>
-                <button type="button" aria-label={tx('Next week', 'Semana siguiente')} onClick={() => setWeekKey(addDays(weekKey, 7))} className="w-9 h-9 rounded-lg bg-white border border-dd-line font-black">›</button>
-                {weekKey !== thisWeek && <button type="button" onClick={() => setWeekKey(thisWeek)} className="text-[12px] font-bold px-2.5 py-1.5 rounded-lg bg-white border border-dd-line">{tx('This week', 'Esta semana')}</button>}
-                <div className="flex-1" />
-                {/* Always shown (dimmed at 0) — buttons popping in/out moved every card under a finger. */}
+                <button type="button" aria-label={tx('Next week', 'Semana siguiente')} onClick={() => setWeekKey(addDays(weekKey, 7))}
+                    className="w-10 h-10 rounded-lg bg-dd-bg text-dd-text font-bold hover:bg-dd-sage-50">›</button>
+            </div>
+            {/* Scroll through weeks to plan ahead */}
+            <div ref={stripRef} className="flex gap-1.5 overflow-x-auto no-scrollbar snap-x -mx-1 px-1 pb-0.5" role="tablist" aria-label={tx('Weeks', 'Semanas')}>
+                {chips.map(k => {
+                    const on = k === weekKey;
+                    const n = perWeek[k] || 0;
+                    return (
+                        <button key={k} type="button" data-week={k} role="tab" aria-selected={on} onClick={() => setWeekKey(k)}
+                            className={`snap-start shrink-0 px-3 py-1.5 rounded-full text-[12px] font-bold border whitespace-nowrap ${on ? 'bg-dd-green text-white border-dd-green' : k < thisWeek ? 'bg-white text-dd-text-2 border-dd-line opacity-70' : 'bg-white text-dd-text border-dd-line'}`}>
+                            {chipLabel(k)}{n > 0 && <span className={`ml-1 px-1.5 rounded-full tabular-nums ${on ? 'bg-white/25' : 'bg-amber-100 text-amber-900'}`}>{n}</span>}
+                        </button>
+                    );
+                })}
+            </div>
+            {/* Tools — always the same buttons (dimmed when there's nothing to do), so nothing jumps. */}
+            <div className="flex items-center gap-1.5 flex-wrap">
                 <button type="button" onClick={fillDays} disabled={!fillable.length}
                     title={tx('Give every item that has a need-by day a prep day (the day before)', 'Pone día de prep (un día antes) a todo lo que tiene fecha')}
                     className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-amber-400 text-amber-950 disabled:opacity-40">⚡ {tx(`Plan ${fillable.length} by need-by`, `Planear ${fillable.length}`)}</button>
                 <button type="button" onClick={clearFinished} disabled={!finished.length}
-                    className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line disabled:opacity-40">🧹 {tx(`Clear ${finished.length} made`, `Quitar ${finished.length} hechos`)}</button>
+                    className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line disabled:opacity-40">✓ {tx(`Clear ${finished.length} made`, `Quitar ${finished.length} hechos`)}</button>
                 <button type="button" onClick={() => setAdding({ sec: defaultSec, en: '', alsoPick: true })} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-dd-green text-white">＋ {tx('Add item', 'Agregar')}</button>
+                <div className="flex-1" />
+                <button type="button" onClick={() => saveOnly(weekKey)} disabled={!rows.length}
+                    title={tx('Keep a copy in History; the list stays as it is', 'Guarda una copia en el historial; la lista se queda')}
+                    className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line disabled:opacity-40">💾 {tx('Save', 'Guardar')}</button>
+                <button type="button" onClick={() => saveAndClear(weekKey)} disabled={!rows.length}
+                    title={tx('Save to History, then clear To prep for a fresh start', 'Guarda en el historial y limpia Por hacer')}
+                    className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-700 disabled:opacity-40">🧹 {tx('Save & clear', 'Guardar y limpiar')}</button>
             </div>
 
             {/* Always rendered (fixed height) so it never shifts the cards under a finger. */}
@@ -566,7 +692,7 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
                     <h3 className="font-black text-[15px] text-dd-text">📅 {tx('Week calendar', 'Calendario')} <span className="text-[12px] font-bold text-dd-text-2">{weekRangeLabel(weekKey, es)}</span></h3>
                     <span className="text-[11px] text-dd-text-2 font-semibold">{tx('Tap an item when it’s made.', 'Toca cuando esté hecho.')}</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
                     {weekKeys.map(k => {
                         const c = cal[k];
                         const isToday = k === today;
@@ -678,6 +804,83 @@ function BlurInput({ value, onCommit, placeholder, className, label }) {
             onChange={e => { dirty.current = true; setV(e.target.value); }}
             onBlur={() => { focused.current = false; if (dirty.current) onCommit(v.trim()); else setV(value || ''); dirty.current = false; }}
             onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+    );
+}
+
+// ── History — past saves, like the inventory history ────────────────
+const KIND_UI = {
+    save: { en: 'Saved', es: 'Guardado', cls: 'bg-blue-100 text-blue-800' },
+    clear: { en: 'Saved & cleared', es: 'Guardado y limpiado', cls: 'bg-red-100 text-red-800' },
+    made: { en: 'Made & cleared', es: 'Hecho y quitado', cls: 'bg-green-100 text-green-800' },
+};
+function HistoryModal({ es, tx, histCol, today, onClose, onRestore, onPrint }) {
+    const [entries, setEntries] = useState(null);
+    const [open, setOpen] = useState(null);
+    const [busy, setBusy] = useState(null);
+    useEffect(() => {
+        let alive = true;
+        getDocs(query(histCol, orderBy('savedAt', 'desc'), limit(60)))
+            .then(snap => { if (alive) setEntries(snap.docs.map(d => ({ id: d.id, ...d.data() }))); })
+            .catch(e => { console.warn('[prepPlan] history load failed:', e?.message); if (alive) setEntries([]); });
+        return () => { alive = false; };
+    }, [histCol]);
+    const rowsOf = (e) => Object.entries(e.picks || {}).map(([id, p]) => {
+        const it = e.items?.[id] || { en: id, es: id, sec: 'other', unit: '' };
+        return { id, item: { id, ...it, order: 0 }, pick: normalizePick(p) };
+    }).filter(r => r.pick).sort((a, b) => a.item.en.localeCompare(b.item.en));
+    const whenLabel = (iso) => { try { return new Date(iso).toLocaleString(es ? 'es-US' : 'en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch { return iso; } };
+    const putBack = async (e) => {
+        if (!window.confirm(tx(`Put back the ${e.count || 0} item(s) from this save? Anything marked right now stays as it is.`, `¿Regresar los ${e.count || 0} de este guardado? Lo marcado ahora se queda igual.`))) return;
+        setBusy(e.id);
+        await onRestore({ picks: e.picks || {}, items: e.items || {} });
+        setBusy(null);
+    };
+    return (
+        <Sheet title={`🕘 ${tx('Prep history', 'Historial de prep')}`} onClose={onClose}>
+            {entries === null ? (
+                <div className="text-sm text-dd-text-2 py-6 text-center">{tx('Loading…', 'Cargando…')}</div>
+            ) : entries.length === 0 ? (
+                <div className="text-sm text-dd-text-2 py-6 text-center">{tx('Nothing saved yet. Use 💾 Save or 🧹 Save & clear on To prep.', 'Nada guardado. Usa 💾 Guardar o 🧹 Guardar y limpiar en Por hacer.')}</div>
+            ) : (
+                <div className="space-y-2 max-h-[65vh] overflow-y-auto -mx-1 px-1">
+                    {entries.map(e => {
+                        const k = KIND_UI[e.kind] || KIND_UI.save;
+                        const isOpen = open === e.id;
+                        const rows = isOpen ? rowsOf(e) : null;
+                        return (
+                            <div key={e.id} className="rounded-xl border border-dd-line bg-white overflow-hidden">
+                                <button type="button" onClick={() => setOpen(isOpen ? null : e.id)} className="w-full text-left px-3 py-2 flex items-center gap-2">
+                                    <div className="flex-1 min-w-0">
+                                        <div className="text-[13px] font-black text-dd-text">{whenLabel(e.savedAt)}</div>
+                                        <div className="text-[11px] text-dd-text-2">{e.savedBy || '—'} · {e.count || 0} {tx('items', 'artículos')}{e.weekKey ? ` · ${tx('week of', 'semana del')} ${monthDay(e.weekKey)}` : ''}</div>
+                                    </div>
+                                    <span className={`shrink-0 text-[10.5px] font-bold px-2 py-0.5 rounded-full ${k.cls}`}>{es ? k.es : k.en}</span>
+                                    <span className="text-dd-text-2 text-xs">{isOpen ? '▾' : '▸'}</span>
+                                </button>
+                                {isOpen && (
+                                    <div className="border-t border-dd-line px-3 py-2">
+                                        <ul className="space-y-1 mb-2">
+                                            {rows.map(r => (
+                                                <li key={r.id} className="text-[12px] text-dd-text">
+                                                    <span className="font-bold">{es ? r.item.es : r.item.en}</span>
+                                                    {r.pick.qty && <span className="text-dd-text-2"> · {r.pick.qty}</span>}
+                                                    {r.pick.need && <span className="text-amber-800"> · ⏰ {dayLabel(r.pick.need, es)}</span>}
+                                                    {r.pick.days.length > 0 && <span className="text-dd-text-2"> · {r.pick.days.map(d => weekdayShort(d, es) + (r.pick.done[d] ? ' ✓' : '')).join(', ')}</span>}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                        <div className="flex gap-2">
+                                            <button type="button" disabled={busy === e.id} onClick={() => putBack(e)} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-dd-green text-white disabled:opacity-50">↩ {tx('Put back on To prep', 'Regresar a Por hacer')}</button>
+                                            <button type="button" onClick={() => onPrint(rows, whenLabel(e.savedAt))} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line">🖨 {tx('Print', 'Imprimir')}</button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+        </Sheet>
     );
 }
 

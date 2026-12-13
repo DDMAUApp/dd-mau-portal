@@ -171,3 +171,21 @@ describe('seedUpgradeItems', () => {
         expect(Number.isFinite(add['s-thai-basil'].order)).toBe(true);
     });
 });
+
+describe('history helpers', () => {
+    it('snapshot skips stray picks and gone items; restore keeps current marks and matches by name', async () => {
+        const { snapshotPicks, planRestore, plannedCountByWeek, weekChipKeys } = await import('./prepPlan');
+        const items = { a: { en: 'Peanut Sauce', sec: 'sauces', unit: 'tubs' }, b: { en: 'Hoisin', sec: 'sauces' } };
+        const picks = { a: { by: 'X', atISO: 't', days: { '2026-12-14': true } }, b: { days: { '2026-12-15': true } }, z: { by: 'X', atISO: 't' } };
+        const snap = snapshotPicks(picks, items);
+        expect(snap.count).toBe(1);
+        expect(Object.keys(snap.picks)).toEqual(['a']);
+        // restore when 'a' was deleted but re-added under a new id with the same name
+        const r = planRestore(snap, { c9: { en: 'peanut sauce' } }, {});
+        expect(Object.keys(r.picks)).toEqual(['c9']);
+        expect(r.items).toEqual({});
+        expect(planRestore(snap, { a: items.a }, { a: { by: 'Y', atISO: 'u' } }).picks).toEqual({});
+        expect(plannedCountByWeek([{ pick: { days: ['2026-12-14', '2026-12-16'] } }, { pick: { days: ['2026-12-21'] } }])).toEqual({ '2026-12-14': 1, '2026-12-21': 1 });
+        expect(weekChipKeys('2026-12-12', 2, 8)).toHaveLength(11);
+    });
+});

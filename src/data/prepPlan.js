@@ -507,8 +507,9 @@ export function buildFullListHtml({ items, picks, es, storeLabel, staffName, now
 }
 
 /** The To-prep list — only the picked lines, with their plan. */
-export function buildPickedHtml({ rows, es, storeLabel, staffName, today, now = new Date() }) {
-    let body = header(es ? 'Para Preparar' : 'To Prep', { es, storeLabel, staffName, now, extra: `${rows.length} ${es ? 'artículos' : 'items'}` });
+export function buildPickedHtml({ rows, es, storeLabel, staffName, today, now = new Date(), title = '' }) {
+    // title: set when printing a History entry (when it was saved).
+    let body = header(title ? `${es ? 'Historial' : 'History'} · ${title}` : (es ? 'Para Preparar' : 'To Prep'), { es, storeLabel, staffName, now, extra: `${rows.length} ${es ? 'artículos' : 'items'}` });
     body += `<table><tr><th></th><th>${es ? 'Artículo' : 'Item'}</th><th>${es ? 'Cantidad' : 'Amount'}</th><th>${es ? 'Para' : 'Need by'}</th><th>${es ? 'Días de prep' : 'Prep days'}</th><th>${es ? 'Marcado por' : 'Picked by'}</th></tr>`;
     for (const r of sortPicked(rows, today)) {
         const p = r.pick;
@@ -540,4 +541,67 @@ export function buildCalendarHtml({ rows, weekKeys, es, storeLabel, staffName, t
     }
     body += `</div>`;
     return printShell(es ? 'DD Mau Calendario de Prep' : 'DD Mau Prep Week', body, { landscape: !portraitGrid, es, portraitGrid });
+}
+
+// ── History (Save / Save & clear / Put back) ───────────────────────────
+// A history entry is a frozen copy of the marks at that moment plus the
+// names of those items (so it still reads right after an item is renamed
+// or deleted). Stored at prepHistory_{loc}/{autoId}.
+export function snapshotPicks(rawPicks, rawItems, onlyIds = null) {
+    const picks = {}, items = {};
+    const only = onlyIds ? new Set(onlyIds) : null;
+    for (const [id, p] of Object.entries(rawPicks || {})) {
+        if (only && !only.has(id)) continue;
+        if (!normalizePick(p)) continue;                 // stray / half-written pick
+        const it = rawItems?.[id];
+        if (!it || !String(it.en || '').trim()) continue; // item gone — nothing readable to keep
+        picks[id] = JSON.parse(JSON.stringify(p));
+        items[id] = { en: String(it.en), es: String(it.es || it.en), sec: SECTION_KEYS.has(it.sec) ? it.sec : 'other', unit: String(it.unit || '') };
+    }
+    return { picks, items, count: Object.keys(picks).length };
+}
+
+/**
+ * What "Put back" writes: every saved mark that ISN'T marked right now
+ * (current marks always win), re-adding an item to the list if it was
+ * deleted since (matched by name first, so no duplicates).
+ * Returns { items: {id: item}, picks: {id: pick} }.
+ */
+export function planRestore(snap, curItems, curPicks) {
+    const fold = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
+    const cur = curItems || {};
+    const byName = new Map(Object.entries(cur).filter(([, it]) => it && it.en).map(([id, it]) => [fold(it.en), id]));
+    const outItems = {}, outPicks = {};
+    for (const [id, p] of Object.entries(snap?.picks || {})) {
+        const saved = snap.items?.[id];
+        let target = cur[id] && cur[id].en ? id : byName.get(fold(saved?.en));
+        if (!target) {
+            if (!saved) continue;
+            target = id;
+            outItems[id] = { en: saved.en, es: saved.es || saved.en, sec: saved.sec || 'other', unit: saved.unit || '', order: 999, by: 'restore', atISO: null };
+            byName.set(fold(saved.en), id);
+        }
+        if (normalizePick(curPicks?.[target]) || outPicks[target]) continue;  // marked now → keep today's
+        outPicks[target] = p;
+    }
+    return { items: outItems, picks: outPicks };
+}
+
+/** Week starts for the week-chip strip: a couple back, several ahead. */
+export function weekChipKeys(today, back = 2, ahead = 8, include = null) {
+    const base = planWeekStart(today);
+    const out = [];
+    for (let i = -back; i <= ahead; i++) out.push(addDays(base, i * 7));
+    if (include && !out.includes(include)) { out.push(include); out.sort(); }
+    return out;
+}
+
+/** { weekStartKey: number of items with a prep day that week }. */
+export function plannedCountByWeek(rows) {
+    const out = {};
+    for (const r of rows || []) {
+        const weeks = new Set((r.pick?.days || []).map(d => planWeekStart(d)));
+        for (const w of weeks) out[w] = (out[w] || 0) + 1;
+    }
+    return out;
 }

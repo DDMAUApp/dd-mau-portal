@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act, within } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ docs: {}, listeners: {}, updates: [] }));
+const h = vi.hoisted(() => ({ docs: {}, listeners: {}, updates: [], autoId: 0 }));
 vi.mock('../firebase', () => ({ db: {} }));
 vi.mock('firebase/firestore', () => {
     const DEL = { __del: true };
@@ -18,7 +18,14 @@ vi.mock('firebase/firestore', () => {
     };
     return {
         FieldPath,
-        doc: (_db, ...segs) => ({ path: segs.join('/') }),
+        doc: (a, ...segs) => (a && a.isCol && !segs.length)
+            ? ({ path: `${a.path}/auto${++h.autoId}` })
+            : ({ path: (a && a.isCol ? [a.path, ...segs] : segs).join('/') }),
+        collection: (_db, name) => ({ path: name, isCol: true }),
+        query: (col) => col, orderBy: () => null, limit: () => null,
+        getDocs: async (col) => ({ docs: Object.entries(h.docs).filter(([k]) => k.startsWith(col.path + '/'))
+            .sort((a, b) => String(b[1].savedAt).localeCompare(String(a[1].savedAt)))
+            .map(([k, v]) => ({ id: k.split('/').pop(), data: () => structuredClone(v) })) }),
         onSnapshot: (ref, cb) => { (h.listeners[ref.path] ||= []).push(cb); setTimeout(() => cb({ exists: () => !!h.docs[ref.path], data: () => structuredClone(h.docs[ref.path]) }), 0); return () => {}; },
         updateDoc: vi.fn(async (ref, ...args) => {
             if (!h.docs[ref.path]) throw new Error('not-found');
@@ -33,19 +40,20 @@ vi.mock('firebase/firestore', () => {
             fire(ref.path);
         }),
         runTransaction: async (_db, fn) => {
-            let pending = null;
-            let upd = null;
-            await fn({
+            const ops = [];
+            const out = await fn({
                 get: async (ref) => ({ exists: () => !!h.docs[ref.path], data: () => structuredClone(h.docs[ref.path]) }),
-                set: (ref, data) => { pending = [ref, data]; },
-                update: (ref, ...args) => { upd = [ref, args]; },
+                set: (ref, data) => { ops.push(['set', ref, data]); },
+                update: (ref, ...args) => { ops.push(['update', ref, args]); },
             });
-            if (pending) { h.docs[pending[0].path] = structuredClone(pending[1]); fire(pending[0].path); }
-            if (upd) {
-                const [ref, args] = upd;
-                for (let i = 0; i < args.length; i += 2) setIn(h.docs[ref.path], args[i] instanceof FieldPath ? args[i].segs : String(args[i]).split('.'), args[i + 1]);
-                fire(ref.path);
+            const touched = new Set();
+            for (const [kind, ref, x] of ops) {
+                if (kind === 'set') h.docs[ref.path] = structuredClone(x);
+                else for (let i = 0; i < x.length; i += 2) setIn(h.docs[ref.path], x[i] instanceof FieldPath ? x[i].segs : String(x[i]).split('.'), x[i + 1]);
+                touched.add(ref.path);
             }
+            for (const p of touched) fire(p);
+            return out;
         },
         serverTimestamp: () => 'TS',
         deleteField: () => DEL,
@@ -270,5 +278,59 @@ describe('sticker items upgrade (seed v2)', () => {
         // a second device/open does nothing more
         await mount();
         expect(Object.keys(h.docs[PATH].items).length).toBe(n);
+    });
+});
+
+describe('history: save, save & clear, put back', () => {
+    it('Save & clear archives exactly the live marks, clears them; Undo puts them back', async () => {
+        const { toast } = await import('../toast');
+        await mount();
+        await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); fireEvent.click(rowBtn('Crab Rangoons')); });
+        await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
+        vi.spyOn(window, 'confirm').mockReturnValue(true);
+        await act(async () => { fireEvent.click(screen.getByText(/Save & clear/)); });
+        expect(h.docs[PATH].picks).toEqual({});
+        const hist = Object.entries(h.docs).filter(([k]) => k.startsWith('prepHistory_webster/'));
+        expect(hist).toHaveLength(1);
+        expect(hist[0][1]).toMatchObject({ kind: 'clear', count: 2, savedBy: 'Cook One' });
+        expect(hist[0][1].items[ROLLS].en).toBe('Fried Shrimp Rolls');
+        // Undo from the toast
+        const call = toast.mock.calls.findLast(c => c[1]?.actionLabel === 'Undo');
+        await act(async () => { await call[1].onAction(); });
+        expect(Object.keys(h.docs[PATH].picks).sort()).toEqual([slugId('Crab Rangoons'), ROLLS].sort());
+    });
+
+    it('Put back from History keeps anything marked now, and re-adds a deleted item', async () => {
+        await mount();
+        await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); fireEvent.click(rowBtn('Crab Rangoons')); });
+        await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
+        vi.spyOn(window, 'confirm').mockReturnValue(true);
+        await act(async () => { fireEvent.click(screen.getByText(/Save & clear/)); });
+        // someone re-marks rangoons with a new amount; someone deletes rolls from the list
+        const { updateDoc } = await import('firebase/firestore');
+        await act(async () => { await updateDoc({ path: PATH }, `picks.${slugId('Crab Rangoons')}`, { by: 'Server One', atISO: 'x', qty: '9' }); });
+        await act(async () => { await updateDoc({ path: PATH }, `items.${ROLLS}`, { __del: true }); });
+        delete h.docs[PATH].items[ROLLS];
+        await act(async () => { fireEvent.click(screen.getByText(/History/)); });
+        await act(async () => { await new Promise(r => setTimeout(r, 5)); });
+        const dialog = screen.getByRole('dialog');
+        await act(async () => { fireEvent.click(within(dialog).getByText(/Saved & cleared/)); });
+        await act(async () => { fireEvent.click(within(dialog).getByText(/Put back on To prep/)); });
+        expect(h.docs[PATH].picks[slugId('Crab Rangoons')].qty).toBe('9');          // today's mark kept
+        expect(h.docs[PATH].items[ROLLS].en).toBe('Fried Shrimp Rolls');              // re-added
+        expect(h.docs[PATH].picks[ROLLS].by).toBe('Cook One');                        // its mark restored
+    });
+
+    it('week bar + strip: chips jump weeks; swipe changes week', async () => {
+        await mount();
+        await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
+        const strip = screen.getByRole('tablist', { name: 'Weeks' });
+        const chips = within(strip).getAllByRole('tab');
+        expect(chips.length).toBeGreaterThanOrEqual(11);
+        expect(chips.find(c => c.getAttribute('aria-selected') === 'true').textContent).toMatch(/This week/);
+        await act(async () => { fireEvent.click(within(strip).getByText('Next week')); });
+        expect(screen.getByText(/Jump to this week/)).toBeTruthy();
+        await act(async () => { fireEvent.click(screen.getByText(/Jump to this week/)); });
+        expect(within(strip).getAllByRole('tab').find(c => c.getAttribute('aria-selected') === 'true').textContent).toMatch(/This week/);
     });
 });
