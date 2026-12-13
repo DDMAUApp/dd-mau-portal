@@ -27,7 +27,10 @@ const _dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: CHI, year: 'numeric
 const _stampFmt = new Intl.DateTimeFormat('en-US', { timeZone: CHI, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const _printFmt = new Intl.DateTimeFormat('en-US', { timeZone: CHI, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-export const SEED_VERSION = 1;
+// v2 (2026-12-12): + house-made items from the sticker lists. Seed rows
+// carry the version they arrived in (4th field); existing store docs get
+// only the newer rows added, once (see seedUpgradeItems).
+export const SEED_VERSION = 2;
 
 // Where the finished prep lives — the order you'd walk the store in.
 export const PREP_SECTIONS = [
@@ -46,8 +49,9 @@ const SECTION_KEYS = new Set(PREP_SECTIONS.map(s => s.key));
 export const sectionOf = (key) => PREP_SECTIONS.find(s => s.key === key) || PREP_SECTIONS[PREP_SECTIONS.length - 1];
 
 // Starting list, built from the menu, the recipe book titles, the old prep
-// board (incl. the custom items the team wrote in) and what the inventory
-// stores where. [en, es, unit]. Everyone can add more; managers can edit.
+// board (incl. the custom items the team wrote in), what the inventory
+// stores where, and the sticker lists (2026-12-12 — everything staff print a
+// date sticker for that's made in-house). [en, es, unit]. Everyone can add more; managers can edit.
 const SEED = {
     freezer: [
         ['Fried Shrimp Rolls', 'Rollos de Camarón Frito', 'trays'],
@@ -59,6 +63,8 @@ const SEED = {
         ['Vegan Popcorn Shrimp', 'Camarón Popcorn Vegano', 'bags'],
         ['Chicken Wings', 'Alitas de Pollo', 'bags'],
         ['Fried Fish', 'Pescado Frito', 'bags'],
+        ['Egg Roll Filling (Pork)', 'Relleno de Rollitos (Cerdo)', 'tubs', 2],
+        ['Egg Roll Filling (Veggie)', 'Relleno de Rollitos (Vegetales)', 'tubs', 2],
     ],
     proteins: [
         ['Lemongrass Chicken', 'Pollo con Limoncillo', 'pans'],
@@ -79,6 +85,14 @@ const SEED = {
         ['Bánh Mì Meat (traditional)', 'Carne para Bánh Mì', 'orders'],
         ['Pâté', 'Paté', '16oz'],
         ['Eggs (fried rice)', 'Huevos (arroz frito)', 'bottles'],
+        ['Tendon', 'Tendón', 'pans', 2],
+        ['Tripe', 'Callos', 'pans', 2],
+        ['Fish Balls', 'Bolitas de Pescado', 'pans', 2],
+        ['Calamari (Squid)', 'Calamar', 'pans', 2],
+        ['Imitation Crab', 'Cangrejo de Imitación', 'pans', 2],
+        ['Scallops', 'Vieiras', 'pans', 2],
+        ['Peruvian Chicken', 'Pollo Peruano', 'pans', 2],
+        ['Carne Asada', 'Carne Asada', 'pans', 2],
     ],
     veggies: [
         ['Pickled Medley', 'Mezcla Encurtida', 'pans'],
@@ -93,6 +107,21 @@ const SEED = {
         ['Spring Roll Veggies', 'Vegetales para Rollos', 'pans'],
         ['Salsa Green Beans', 'Ejotes con Salsa', 'pans'],
         ['Green Onion Oil', 'Aceite de Cebolla Verde', 'pans'],
+        ['Thai Basil', 'Albahaca Tailandesa', 'pans', 2],
+        ['Bean Sprouts', 'Germinado de Soya', 'pans', 2],
+        ['Lime Wedges', 'Gajos de Limón', 'pans', 2],
+        ['Mint', 'Menta', 'pans', 2],
+        ['Pho Plates (herbs & sprouts)', 'Platos de Pho (hierbas y germinado)', 'plates', 2],
+        ['Spring Mix', 'Mezcla de Lechugas', 'pans', 2],
+        ['Carrots', 'Zanahorias', 'pans', 2],
+        ['Broccoli', 'Brócoli', 'pans', 2],
+        ['King Oyster Mushroom', 'Hongo Ostra Rey', 'pans', 2],
+        ['Oyster Mushroom', 'Hongo Ostra', 'pans', 2],
+        ['Onion Mix', 'Mezcla de Cebolla', 'pans', 2],
+        ['Fried Onions', 'Cebolla Frita', 'pans', 2],
+        ['Minced Garlic', 'Ajo Picado', 'tubs', 2],
+        ['Minced Ginger', 'Jengibre Picado', 'tubs', 2],
+        ['Minced Lemongrass', 'Limoncillo Picado', 'tubs', 2],
     ],
     pho: [
         ['Beef Pho Broth', 'Caldo de Pho de Res', 'buckets'],
@@ -130,12 +159,21 @@ const SEED = {
         ['Cajun Salmon Seasoning', 'Sazón Cajún para Salmón', 'bottles'],
         ['Fried Shallots', 'Chalotes Fritos', 'pans'],
         ['Crushed Peanuts', 'Cacahuates Triturados', 'pans'],
+        ['Chili Oil', 'Aceite de Chile', 'bottles', 2],
+        ['Buffalo Sweet Chili', 'Buffalo Chile Dulce', 'pans', 2],
+        ['Peruvian Chicken Marinade', 'Marinada de Pollo Peruano', 'buckets', 2],
+        ['Ají Verde', 'Ají Verde', 'bottles', 2],
+        ['Salsa Aguacate', 'Salsa de Aguacate', 'bottles', 2],
+        ['Salsa Vegana', 'Salsa Vegana', 'bottles', 2],
     ],
     rice: [
         ['Fried Rice (base)', 'Arroz Frito (base)', 'pans'],
         ['Salsa Fried Rice', 'Arroz Frito con Salsa', 'pans'],
         ['Vermicelli Noodles', 'Fideos de Arroz', 'tubs'],
         ['Lo Mein Noodles (portioned)', 'Fideos Lo Mein (porcionados)', 'pans'],
+        ['Jasmine Rice', 'Arroz Jazmín', 'pans', 2],
+        ['Brown Rice', 'Arroz Integral', 'pans', 2],
+        ['Bao Buns (steamed)', 'Pan Bao (al vapor)', 'bags', 2],
     ],
     drinks: [
         ['Thai Tea', 'Té Tailandés', 'gallons'],
@@ -145,6 +183,15 @@ const SEED = {
         ['Masala Chai', 'Masala Chai', 'gallons'],
         ['Coconut Condensed Milk', 'Leche Condensada de Coco', 'bottles'],
         ['Boba (cooked)', 'Boba (cocida)', 'batches'],
+        ['Brewed Tea', 'Té Preparado', 'gallons', 2],
+        ['Assam Tea', 'Té Assam', 'gallons', 2],
+        ['Simple Syrup', 'Jarabe Simple', 'bottles', 2],
+        ['Brown Sugar Syrup', 'Jarabe de Azúcar Morena', 'bottles', 2],
+        ['Pandan Foam', 'Espuma de Pandan', 'bottles', 2],
+        ['Banana Foam', 'Espuma de Plátano', 'bottles', 2],
+        ['Cheesecake Mousse', 'Mousse de Cheesecake', 'bottles', 2],
+        ['Strawberry Purée', 'Puré de Fresa', 'bottles', 2],
+        ['Blueberry Purée', 'Puré de Arándano', 'bottles', 2],
     ],
     sweets: [
         ['Flan', 'Flan', 'orders'],
@@ -154,6 +201,9 @@ const SEED = {
         ['Churro Ganache', 'Ganache para Churros', 'bottles'],
         ['Cinnamon Sugar', 'Azúcar con Canela', 'tubs'],
         ['Iced Oatmeal Cookies', 'Galletas de Avena', 'trays'],
+        ['Pumpkin Purée', 'Puré de Calabaza', 'tubs', 2],
+        ['Pumpkin Caramel Sauce', 'Salsa de Caramelo de Calabaza', 'bottles', 2],
+        ['Pumpkin Caramel Foam', 'Espuma de Caramelo de Calabaza', 'bottles', 2],
     ],
 };
 
@@ -173,6 +223,34 @@ export function buildSeedItems() {
     return out;
 }
 
+/**
+ * Seed rows newer than `fromVersion` that this store's list doesn't have yet.
+ * Never re-adds an older row the team deleted, and skips a name the team
+ * already added themselves (accent/case-insensitive). Each new row is slotted
+ * right after the nearest earlier seed row that's still on the list.
+ * Returns { id: item }.
+ */
+export function seedUpgradeItems(existing, fromVersion) {
+    const have = existing && typeof existing === 'object' ? existing : {};
+    const fold = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+    const names = new Set(Object.values(have).map(it => fold(it?.en)));
+    const from = Number(fromVersion) || 1;
+    const out = {};
+    for (const [sec, rows] of Object.entries(SEED)) {
+        let prevOrder = -1, step = 0;
+        for (const [en, es, unit, since = 1] of rows) {
+            const id = slugId(en);
+            const cur = have[id] || out[id];
+            if (cur) { if (Number.isFinite(cur.order) && cur.sec === sec) { prevOrder = cur.order; step = 0; } continue; }
+            if (since <= from || names.has(fold(en))) continue;
+            step += 1;
+            out[id] = { en, es, sec, unit, order: prevOrder + step / 100, by: 'system', atISO: null };
+            names.add(fold(en));
+        }
+    }
+    return out;
+}
+
 export const newItemId = () => 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 // ── Dates (America/Chicago calendar days) ─────────────────────────────
@@ -186,6 +264,17 @@ export const weekdayOf = (key) => keyToDate(key).getUTCDay(); // 0 = Sun
 /** Monday of the week containing `key`. */
 export function weekStart(key) { const wd = weekdayOf(key); return addDays(key, wd === 0 ? -6 : 1 - wd); }
 // The stores are CLOSED SUNDAY (Andrew 2026-12-12): plan weeks are Mon–Sat.
+// Units are typed in English; show them in Spanish for Spanish readers.
+const UNIT_ES = { pan: 'bandeja', pans: 'bandejas', tray: 'charola', trays: 'charolas', tub: 'bote', tubs: 'botes',
+    bottle: 'botella', bottles: 'botellas', bucket: 'cubeta', buckets: 'cubetas', bag: 'bolsa', bags: 'bolsas',
+    gallon: 'galón', gallons: 'galones', batch: 'tanda', batches: 'tandas', quart: 'cuarto', quarts: 'cuartos',
+    plate: 'plato', plates: 'platos', piece: 'pieza', pieces: 'piezas', case: 'caja', cases: 'cajas',
+    container: 'recipiente', containers: 'recipientes', lb: 'lb', lbs: 'lbs', each: 'c/u', jar: 'frasco', jars: 'frascos', rolls: 'rollos' };
+export function unitLabel(unit, es) {
+    const u = String(unit || '').trim();
+    if (!es || !u) return u;
+    return UNIT_ES[u.toLowerCase()] || u;
+}
 export const isClosedDay = (key) => weekdayOf(key) === 0;
 export function weekDays(startKey) { return Array.from({ length: 6 }, (_, i) => addDays(startKey, i)); }
 /** The plan week to show for `today`: this Mon–Sat, or next week's on a Sunday. */
@@ -215,7 +304,7 @@ export function relDayLabel(key, today, es) {
 }
 /** "Dec 8 – 14" style range for a week header. */
 export function weekRangeLabel(startKey, es) {
-    const end = addDays(startKey, 6);
+    const end = addDays(startKey, 5);   // Mon–Sat (closed Sundays)
     const fmt = new Intl.DateTimeFormat(es ? 'es' : 'en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
     return `${fmt.format(keyToDate(startKey))} – ${fmt.format(keyToDate(end))}`;
 }
@@ -250,6 +339,9 @@ export function normalizeItems(raw) {
 }
 export function normalizePick(p) {
     if (!p || typeof p !== 'object') return null;
+    // A real mark always has its stamp. A pick with only stray fields (a
+    // day/need write that raced a teammate's ✕) is ignored, not resurrected.
+    if (!p.atISO && !p.by) return null;
     const days = [];
     if (p.days && typeof p.days === 'object') for (const [k, v] of Object.entries(p.days)) if (v && isDayKey(k)) days.push(k);
     days.sort();
@@ -366,7 +458,7 @@ export function buildWeekCalendar(rows, weekKeys) {
 export const escapeHtml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const esc = escapeHtml;
 
-function printShell(title, body, { landscape = false, es = false } = {}) {
+function printShell(title, body, { landscape = false, es = false, portraitGrid = false } = {}) {
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>
         *{box-sizing:border-box} body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:0;padding:16px;color:#111}
         h1{font-size:19px;margin:0 0 2px} .meta{font-size:11px;color:#555;margin-bottom:12px}
@@ -376,7 +468,7 @@ function printShell(title, body, { landscape = false, es = false } = {}) {
         td.box{width:22px;font-size:15px;line-height:1} td.s{font-size:10px;color:#555} td.w{white-space:nowrap}
         tr.on td{background:#fff7d6;-webkit-print-color-adjust:exact;print-color-adjust:exact} tr{break-inside:avoid}
         .note{font-size:10px;color:#555;font-style:italic}
-        .cal{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+        ${portraitGrid ? '.cal{display:grid;grid-template-columns:repeat(3,1fr);gap:6px} .day{min-height:420px!important}' : '.cal{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}'}
         .day{border:1px solid #999;border-radius:6px;min-height:300px;break-inside:avoid;overflow:hidden}
         .day h3{margin:0;font-size:11px;background:#255a37;color:#fff;padding:4px 6px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
         .day.today h3{background:#b45309}
@@ -407,7 +499,7 @@ export function buildFullListHtml({ items, picks, es, storeLabel, staffName, now
         body += `<h2>${esc(g.section.icon)} ${esc(es ? g.section.es : g.section.en)}</h2><table class="fx"><colgroup><col style="width:24px"><col style="width:34%"><col style="width:9%"><col style="width:22%"><col style="width:11%"><col></colgroup><tr><th></th><th>${es ? 'Artículo' : 'Item'}</th><th>${es ? 'Unidad' : 'Unit'}</th><th>${es ? 'Marcado por' : 'Picked by'}</th><th>${es ? 'Para' : 'Need by'}</th><th>${es ? 'Días de prep' : 'Prep days'}</th></tr>`;
         for (const it of g.items) {
             const p = picks[it.id];
-            body += `<tr class="${p ? 'on' : ''}"><td class="box">${p ? '■' : '☐'}</td><td>${esc(nm(it, es))}${p && p.qty ? ` <b>· ${esc(p.qty)}</b>` : ''}</td><td class="s">${esc(it.unit)}</td><td class="s">${p ? esc(stampLine(p.by, p.atISO)) : ''}</td><td class="s w">${p && p.need ? esc(dayLabel(p.need, es)) : ''}</td><td class="s">${p ? esc(daysText(p, es)) : ''}</td></tr>`;
+            body += `<tr class="${p ? 'on' : ''}"><td class="box">${p ? '■' : '☐'}</td><td>${esc(nm(it, es))}${p && p.qty ? ` <b>· ${esc(p.qty)}</b>` : ''}</td><td class="s">${esc(unitLabel(it.unit, es))}</td><td class="s">${p ? esc(stampLine(p.by, p.atISO)) : ''}</td><td class="s w">${p && p.need ? esc(dayLabel(p.need, es)) : ''}</td><td class="s">${p ? esc(daysText(p, es)) : ''}</td></tr>`;
         }
         body += `</table>`;
     }
@@ -421,14 +513,16 @@ export function buildPickedHtml({ rows, es, storeLabel, staffName, today, now = 
     for (const r of sortPicked(rows, today)) {
         const p = r.pick;
         const st = pickStatus(p, today);
-        body += `<tr><td class="box">${st === 'done' ? '☑' : '☐'}</td><td>${esc(nm(r.item, es))}${p.note ? `<div class="note">${esc(p.note)}</div>` : ''}</td><td>${esc(p.qty || r.item.unit || '')}</td><td class="w">${p.need ? esc(dayLabel(p.need, es)) : '—'}</td><td>${p.days.length ? esc(daysText(p, es)) : (es ? '— sin día —' : '— no day —')}</td><td class="s">${esc(stampLine(p.by, p.atISO))}</td></tr>`;
+        body += `<tr><td class="box">${st === 'done' ? '☑' : '☐'}</td><td>${esc(nm(r.item, es))}${p.note ? `<div class="note">${esc(p.note)}</div>` : ''}</td><td>${esc(p.qty || unitLabel(r.item.unit, es) || '')}</td><td class="w">${p.need ? esc(dayLabel(p.need, es)) : '—'}</td><td>${p.days.length ? esc(daysText(p, es)) : (es ? '— sin día —' : '— no day —')}</td><td class="s">${esc(stampLine(p.by, p.atISO))}</td></tr>`;
     }
     body += `</table>`;
     return printShell(es ? 'DD Mau Para Preparar' : 'DD Mau To Prep', body, { es });
 }
 
 /** Week calendar — 7 columns, landscape. */
-export function buildCalendarHtml({ rows, weekKeys, es, storeLabel, staffName, today, now = new Date() }) {
+// portraitGrid: the iOS/Android app printer ignores @page landscape, so the
+// app prints the week as 3 days × 2 rows on a portrait page instead.
+export function buildCalendarHtml({ rows, weekKeys, es, storeLabel, staffName, today, now = new Date(), portraitGrid = false }) {
     const cal = buildWeekCalendar(rows, weekKeys);
     let body = header(es ? 'Calendario de Prep' : 'Prep Week', { es, storeLabel, staffName, now, extra: weekRangeLabel(weekKeys[0], es) });
     body += `<div class="cal">`;
@@ -445,5 +539,5 @@ export function buildCalendarHtml({ rows, weekKeys, es, storeLabel, staffName, t
         body += `</div>`;
     }
     body += `</div>`;
-    return printShell(es ? 'DD Mau Calendario de Prep' : 'DD Mau Prep Week', body, { landscape: true, es });
+    return printShell(es ? 'DD Mau Calendario de Prep' : 'DD Mau Prep Week', body, { landscape: !portraitGrid, es, portraitGrid });
 }

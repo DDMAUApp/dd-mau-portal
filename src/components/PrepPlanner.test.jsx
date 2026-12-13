@@ -34,14 +34,24 @@ vi.mock('firebase/firestore', () => {
         }),
         runTransaction: async (_db, fn) => {
             let pending = null;
-            await fn({ get: async (ref) => ({ exists: () => !!h.docs[ref.path] }), set: (ref, data) => { pending = [ref, data]; } });
+            let upd = null;
+            await fn({
+                get: async (ref) => ({ exists: () => !!h.docs[ref.path], data: () => structuredClone(h.docs[ref.path]) }),
+                set: (ref, data) => { pending = [ref, data]; },
+                update: (ref, ...args) => { upd = [ref, args]; },
+            });
             if (pending) { h.docs[pending[0].path] = structuredClone(pending[1]); fire(pending[0].path); }
+            if (upd) {
+                const [ref, args] = upd;
+                for (let i = 0; i < args.length; i += 2) setIn(h.docs[ref.path], args[i] instanceof FieldPath ? args[i].segs : String(args[i]).split('.'), args[i + 1]);
+                fire(ref.path);
+            }
         },
         serverTimestamp: () => 'TS',
         deleteField: () => DEL,
     };
 });
-vi.mock('../data/firestoreRevive', () => ({ watchdogWrite: (p) => p, watchdogTransaction: (p) => p }));
+vi.mock('../data/firestoreRevive', () => ({ watchdogWrite: (p) => p, watchdogTransaction: (p) => p, resilientSnapshot: (_l, attach) => attach(() => {}, () => {}) }));
 vi.mock('../toast', () => ({ toast: vi.fn() }));
 vi.mock('../capacitor-bridge', () => ({ printViaNative: vi.fn(), pushBackHandler: () => () => {} }));
 
@@ -76,16 +86,17 @@ describe('PrepPlanner', () => {
         expect(screen.getByText('Fried Shrimp Rolls')).toBeTruthy();
     });
 
-    it('tap = highlight with name + time, written as ONE field (picks.<id>) — tap again removes it', async () => {
+    it('tap = highlight with name + time, written as stamp fields only — tap again removes it', async () => {
         await mount();
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); });
-        expect(h.updates.at(-1)[0]).toBe(`picks.${ROLLS}`);
-        expect(h.docs[PATH].picks[ROLLS]).toMatchObject({ by: 'Cook One', need: null, days: {}, done: {} });
+        expect(h.updates.at(-1).slice(0, 2)).toEqual([`picks.${ROLLS}.by`, `picks.${ROLLS}.atISO`]);
+        expect(h.docs[PATH].picks[ROLLS]).toMatchObject({ by: 'Cook One' });
         expect(rowBtn('Fried Shrimp Rolls').getAttribute('aria-pressed')).toBe('true');
         expect(screen.getByText(/✓ Cook One · /)).toBeTruthy();
 
-        // need-by chip → only picks.<id>.need changes
-        await act(async () => { fireEvent.click(screen.getAllByLabelText(/^Need by /)[0]); });
+        // need-by dropdown in the row → only picks.<id>.need changes
+        const sel = screen.getByLabelText(/^Need by — Fried Shrimp Rolls/);
+        await act(async () => { fireEvent.change(sel, { target: { value: firstOpen() } }); });
         expect(h.updates.at(-1)[0]).toBe(`picks.${ROLLS}.need`);
         expect(h.docs[PATH].picks[ROLLS].need).toBe(firstOpen());
 
@@ -93,14 +104,44 @@ describe('PrepPlanner', () => {
         expect(h.docs[PATH].picks[ROLLS]).toBeUndefined();
     });
 
-    it('two teammates editing different fields both land', async () => {
+    it('marked rows stay the same height (stamp replaces the unit line; no extra rows)', async () => {
+        await mount();
+        const row = () => rowBtn('Fried Shrimp Rolls').parentElement;
+        const before = row().querySelectorAll('span').length;
+        await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); });
+        expect(row().querySelectorAll('span').length).toBe(before);
+        expect(row().parentElement.children.length).toBeGreaterThan(1); // still a flat row in the section list
+    });
+
+    it('two teammates editing different fields both land; a queued re-mark never wipes their plan', async () => {
         await mount();
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); fireEvent.click(rowBtn('Crab Rangoons')); });
-        // Someone else (another device) sets a note on rolls directly.
+        // Someone else (another device) sets a note + a prep day on rolls directly.
         h.docs[PATH].picks[ROLLS].note = 'from iPad';
-        await act(async () => { fireEvent.click(screen.getAllByLabelText(/^Need by /)[7]); }); // first chip on rangoons (7 per row)
+        h.docs[PATH].picks[ROLLS].days = { '2026-12-19': true };
+        await act(async () => { fireEvent.change(screen.getByLabelText(/^Need by — Crab Rangoons/), { target: { value: firstOpen() } }); });
         expect(h.docs[PATH].picks[ROLLS].note).toBe('from iPad');
         expect(h.docs[PATH].picks[slugId('Crab Rangoons')].need).toBe(firstOpen());
+    });
+
+    it('tapping in and out of a text box does not save an old value over a teammate', async () => {
+        await mount();
+        await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); });
+        await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
+        const amount = screen.getByLabelText('Amount');
+        fireEvent.focus(amount);
+        // teammate saves "4 pans" while this box is focused
+        const { updateDoc } = await import('firebase/firestore');
+        await act(async () => { await updateDoc({ path: PATH }, `picks.${ROLLS}.qty`, '4 pans'); });
+        const n = h.updates.length;
+        fireEvent.blur(amount);
+        expect(h.updates.length).toBe(n);
+        expect(h.docs[PATH].picks[ROLLS].qty).toBe('4 pans');
+    });
+
+    it('a stray write to a removed item does not bring it back', async () => {
+        const { normalizePicks } = await import('../data/prepPlan');
+        expect(normalizePicks({ x: { days: { '2026-12-14': true } } })).toEqual({});
     });
 
     it('To prep: day bubbles + calendar done, each as its own field', async () => {
@@ -176,5 +217,58 @@ describe('Front of House', () => {
         expect(it.sec).toBe('foh');
         expect(h.docs[PATH].picks[id].need).toMatch(/^\d{4}-\d{2}-\d{2}$/);
         expect(new Date(h.docs[PATH].picks[id].need + 'T12:00:00Z').getUTCDay()).not.toBe(0);
+    });
+});
+
+describe('added items stay on the list', () => {
+    it('add → mark → made → clear made: the item is still in All prep (no re-adding)', async () => {
+        await mount();
+        fireEvent.change(screen.getByLabelText('Search prep'), { target: { value: 'Pickled Daikon' } });
+        await act(async () => { fireEvent.click(screen.getByText(/Add "Pickled Daikon" and mark it to prep/)); });
+        await act(async () => { fireEvent.click(screen.getByText('Add', { selector: 'button' })); });
+        const [id] = Object.entries(h.docs[PATH].items).find(([, v]) => v.en === 'Pickled Daikon');
+        // plan + make it, then clear made
+        await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
+        const line = screen.getByText('Pickled Daikon').closest('div.rounded-xl');
+        const sat = within(line).getAllByRole('button').filter(b => /^(Mon|Tue|Wed|Thu|Fri|Sat) /.test(b.getAttribute('aria-label') || '')).pop();
+        await act(async () => { fireEvent.click(sat); });
+        await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /☐ Pickled Daikon/ })[0]); });
+        vi.spyOn(window, 'confirm').mockReturnValue(true);
+        await act(async () => { fireEvent.click(screen.getByText(/Clear 1 made/)); });
+        expect(h.docs[PATH].picks[id]).toBeUndefined();
+        expect(h.docs[PATH].items[id].en).toBe('Pickled Daikon');           // still on the list
+        await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /All prep/ })); });
+        fireEvent.change(screen.getByLabelText('Search prep'), { target: { value: 'pickled daikon' } });
+        expect(screen.getByText('Pickled Daikon')).toBeTruthy();
+        // adding the same name again re-marks it instead of duplicating
+        fireEvent.change(screen.getByLabelText('Search prep'), { target: { value: '' } });
+        await act(async () => { fireEvent.click(screen.getAllByText(/＋ Add a prep item here/)[0]); });
+        fireEvent.change(within(screen.getByRole('dialog')).getAllByRole('textbox')[0], { target: { value: 'pickled daikon' } });
+        await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByText('Add', { selector: 'button' })); });
+        expect(Object.values(h.docs[PATH].items).filter(v => v.en.toLowerCase() === 'pickled daikon')).toHaveLength(1);
+    });
+});
+
+describe('sticker items upgrade (seed v2)', () => {
+    it('adds the new items once to an existing list without touching marks, renames, deletions or custom items', async () => {
+        const { buildSeedItems } = await import('../data/prepPlan');
+        const v1 = Object.fromEntries(Object.entries(buildSeedItems()).filter(([id]) => !['s-thai-basil','s-simple-syrup','s-tendon','s-jasmine-rice','s-mint','s-chili-oil'].includes(id) && !/^s-(egg-roll-filling|tripe|fish-balls|calamari|imitation|scallops|peruvian|carne|bean-sprouts|lime|pho-plates|spring-mix|carrots|broccoli|king|oyster|onion-mix|fried-onions|minced|buffalo|aji|salsa-a|salsa-v|brown-rice|bao-buns|brewed|assam|brown-sugar|pandan|banana|cheesecake|strawberry|blueberry|pumpkin)/.test(id)));
+        delete v1[ROLLS];                                   // team deleted a v1 item
+        v1['s-crab-rangoons'].en = 'Crab Rangoon (ours)';   // team renamed one
+        v1.cX = { en: 'mint', es: 'menta', sec: 'veggies', unit: '', order: 3 }; // team added Mint themselves
+        h.docs[PATH] = { items: v1, picks: { 's-crab-rangoons': { by: 'Cook One', atISO: 'x', need: null, qty: '2', note: '', days: {}, done: {} } }, seedVersion: 1 };
+        await mount();
+        const d = h.docs[PATH];
+        expect(d.seedVersion).toBe(2);
+        expect(d.items['s-thai-basil']).toMatchObject({ en: 'Thai Basil', sec: 'veggies' });
+        expect(d.items['s-simple-syrup'].sec).toBe('drinks');
+        expect(d.items[ROLLS]).toBeUndefined();              // not resurrected
+        expect(d.items['s-crab-rangoons'].en).toBe('Crab Rangoon (ours)');
+        expect(d.items['s-mint']).toBeUndefined();           // no duplicate of their Mint
+        expect(d.picks['s-crab-rangoons'].qty).toBe('2');
+        const n = Object.keys(d.items).length;
+        // a second device/open does nothing more
+        await mount();
+        expect(Object.keys(h.docs[PATH].items).length).toBe(n);
     });
 });

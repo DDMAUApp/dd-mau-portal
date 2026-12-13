@@ -628,7 +628,7 @@ export default function AssignTasksPanel({
                                     <button
                                         onClick={() => canModify && setAssignTarget(isPicking ? null : { id: it.id, task: it.task, category: it.category })}
                                         disabled={!canModify}
-                                        className={`w-full text-left rounded-glass-md border px-3 py-2 transition-all duration-glass-fast ease-glass-out ${
+                                        className={`w-full text-left rounded-glass-md border px-3 py-2 ${canModify ? (isAdmin ? '[@media(hover:none)]:pr-[4.5rem]' : '[@media(hover:none)]:pr-10') : ''} transition-all duration-glass-fast ease-glass-out ${
                                             !canModify
                                                 ? 'bg-white/40 border-glass-border-light cursor-default'
                                                 : isPicking
@@ -669,7 +669,7 @@ export default function AssignTasksPanel({
                                     {canModify && !isPicking && !isEditingThis && (
                                         <button
                                             onClick={(e) => { e.stopPropagation(); openEditLib(it); }}
-                                            className={`absolute ${isAdmin ? 'right-9' : 'right-2'} top-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-dd-text-2/60 hover:text-dd-green-700 hover:bg-dd-sage-50 flex items-center justify-center opacity-0 group-hover/lib:opacity-100 focus:opacity-100 transition-opacity`}
+                                            className={`absolute ${isAdmin ? 'right-9' : 'right-2'} top-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-dd-text-2/60 hover:text-dd-green-700 hover:bg-dd-sage-50 flex items-center justify-center opacity-0 group-hover/lib:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity`}
                                             style={{ pointerEvents: 'auto' }}
                                             title={tx('Edit task text', 'Editar texto', isEs)}
                                             aria-label={tx('Edit', 'Editar', isEs)}>
@@ -717,7 +717,7 @@ export default function AssignTasksPanel({
                                                 try { await deleteLibraryEntry(side, it.id); }
                                                 catch (err) { console.warn('deleteLibraryEntry failed:', err); }
                                             }}
-                                            className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-dd-text-2/60 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity"
+                                            className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-dd-text-2/60 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-0 hover:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity"
                                             style={{ pointerEvents: 'auto' }}
                                             title={tx('Remove from master list', 'Eliminar de la lista', isEs)}
                                             aria-label="Delete">
@@ -904,7 +904,7 @@ export default function AssignTasksPanel({
                                             </div>
                                             {canModify && (
                                                 <button onClick={() => handleUnassign(a)}
-                                                    className="w-6 h-6 rounded-full text-dd-text-2/60 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity shrink-0"
+                                                    className="w-6 h-6 rounded-full text-dd-text-2/60 hover:text-red-600 hover:bg-red-50 flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity shrink-0"
                                                     aria-label={tx('Remove', 'Quitar', isEs)}>
                                                     <X size={14} strokeWidth={2.5} aria-hidden="true" />
                                                 </button>

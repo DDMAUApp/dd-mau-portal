@@ -29,15 +29,16 @@
 //     version: 1,
 //   }
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { db } from '../firebase';
 import {
     doc, onSnapshot, deleteField, collection, serverTimestamp,
     setDoc as _fsSetDoc, updateDoc as _fsUpdateDoc, addDoc as _fsAddDoc,
+    runTransaction,
 } from 'firebase/firestore';
 // 2026-08-11 full-app audit — watchdog shadows (wedged-transport revive;
 // see firestoreRevive.js). Same pattern as Schedule/ChatThread.
-import { watchdogWrite } from '../data/firestoreRevive';
+import { watchdogWrite, watchdogTransaction } from '../data/firestoreRevive';
 const setDoc = (...a) => watchdogWrite(_fsSetDoc(...a));
 const updateDoc = (...a) => watchdogWrite(_fsUpdateDoc(...a));
 const addDoc = (...a) => watchdogWrite(_fsAddDoc(...a));
@@ -103,15 +104,25 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
                     date: data.date,
                 });
             } else {
-                // Seed the doc on first run.
+                // Seed the doc on first run — but ONLY when the server says it
+                // doesn't exist (an offline device with an empty cache also
+                // reports "missing"; its queued overwrite used to erase every
+                // pending request + the edited sauce list), and create-only via
+                // a transaction. 2026-12-12 review.
                 setDocData({ sauces: DEFAULT_SAUCES, requests: {} });
-                setDoc(docRef, {
-                    sauces: DEFAULT_SAUCES,
-                    requests: {},
-                    date: getTodayKey(),
-                    updatedAt: new Date().toISOString(),
-                    version: SAUCELOG_VERSION,
-                }).catch(e => console.error('SauceLog seed failed:', e));
+                if (!snap.metadata?.fromCache) {
+                    watchdogTransaction(runTransaction(db, async (t) => {
+                        const cur = await t.get(docRef);
+                        if (cur.exists()) return;
+                        t.set(docRef, {
+                            sauces: DEFAULT_SAUCES,
+                            requests: {},
+                            date: getTodayKey(),
+                            updatedAt: new Date().toISOString(),
+                            version: SAUCELOG_VERSION,
+                        });
+                    }), undefined, { label: 'sauceLog:seed' }).catch(e => console.error('SauceLog seed failed:', e));
+                }
             }
             setLoading(false);
         }, (err) => {
@@ -206,7 +217,17 @@ export default function SauceLog({ language, staffName, staffList, storeLocation
     };
 
     // Submit a new request OR update an existing one for this sauce.
+    // One submit at a time per sauce (2026-12-12 review): the first request
+    // of the day awaits the archive + rollover first, and a second tap in
+    // that window sent duplicate manager pings.
+    const submittingRef = useRef(new Set());
     const submitRequest = async (sauce, batches, urgency) => {
+        if (submittingRef.current.has(sauce.id)) return;
+        submittingRef.current.add(sauce.id);
+        try { await submitRequestInner(sauce, batches, urgency); }
+        finally { submittingRef.current.delete(sauce.id); }
+    };
+    const submitRequestInner = async (sauce, batches, urgency) => {
         await ensureDailyDoc();
         const now = new Date();
         const request = {
@@ -554,7 +575,7 @@ function MadeRow({ sauce, req, isEs, canUnmark, onUnmark, onReset }) {
                     {isEs ? sauce.nameEs : sauce.nameEn} <span className="text-gray-500 font-normal">×{req.batches}</span>
                 </div>
                 <div className="text-[10px] text-gray-500">
-                    {req.completedBy ? `by ${req.completedBy}` : ''}{timeStr ? ` · ${timeStr}` : ''}
+                    {req.completedBy ? `${isEs ? 'por' : 'by'} ${req.completedBy}` : ''}{timeStr ? ` · ${timeStr}` : ''}
                 </div>
             </div>
             <div className="flex items-center gap-1 flex-shrink-0">

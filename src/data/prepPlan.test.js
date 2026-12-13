@@ -157,3 +157,17 @@ describe('closed Sundays', () => {
         expect(groupBySection([])).toEqual([]);
     });
 });
+
+describe('seedUpgradeItems', () => {
+    it('only newer rows, slotted after their neighbor, nothing for an up-to-date list', async () => {
+        const { seedUpgradeItems, buildSeedItems, SEED_VERSION } = await import('./prepPlan');
+        const all = buildSeedItems();
+        expect(Object.keys(all).length).toBeGreaterThan(130);
+        expect(seedUpgradeItems(all, 1)).toEqual({});
+        const old = { ...all }; delete old['s-thai-basil'];
+        const add = seedUpgradeItems(old, 1);
+        expect(Object.keys(add)).toEqual(['s-thai-basil']);
+        expect(seedUpgradeItems(old, SEED_VERSION)).toEqual({});
+        expect(Number.isFinite(add['s-thai-basil'].order)).toBe(true);
+    });
+});

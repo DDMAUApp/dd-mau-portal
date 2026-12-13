@@ -1540,6 +1540,10 @@ body.capacitor-native .ddmau-mobile-bottom-nav {
 
 .task-flash-yellow { animation: flash-yellow 1.5s ease-in-out infinite; }
 .task-flash-red { animation: flash-red 1s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+    .task-flash-yellow { animation: none; background-color: #fef9c3; border-color: #facc15; }
+    .task-flash-red { animation: none; background-color: #fee2e2; border-color: #ef4444; }
+}
 
 /* 2026-05-27 — animate-fade-in-up for the floating chat-attach
    bubble popup. Subtle pop: starts 8px below the final position,
@@ -1724,7 +1728,9 @@ body[data-chat-thread-open="true"] .ddmau-mobile-bottom-nav {
    anything with position:sticky. */
 .ddmau-inv-cv {
     content-visibility: auto;
-    contain-intrinsic-size: auto 56px;
+    /* 64px (was 56): real rows are ≥60px, so a too-small placeholder made
+       the list jump as rows scrolled back into view (2026-12-12 review). */
+    contain-intrinsic-size: auto 64px;
 }
 
 /* 2026-07-27 — Order Mode row perf (Andrew: "the order rendering is slow").

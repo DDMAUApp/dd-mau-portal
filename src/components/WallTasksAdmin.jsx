@@ -23,6 +23,7 @@ import {
 } from '../data/wallTasks';
 import { inferStaffSide } from '../data/assignedTasks';
 import { publicAppBase } from '../capacitor-bridge';
+import { toast } from '../toast';
 
 const tx = (en, es, isEs) => (isEs ? es : en);
 
@@ -77,13 +78,14 @@ export default function WallTasksAdmin({
             setNewTask('');
         } catch (err) {
             console.warn('addWallTask failed:', err);
+            toast(isEs ? 'No se pudo guardar — revisa la conexión' : 'Could not save — check the connection', { kind: 'error' });
         }
     }
 
     async function handleRemove(itemId) {
         if (!window.confirm(tx('Remove this task from the wall?', '¿Eliminar esta tarea del muro?', isEs))) return;
         try { await removeWallTask(location, side, itemId); }
-        catch (err) { console.warn('removeWallTask failed:', err); }
+        catch (err) { console.warn('removeWallTask failed:', err); toast(isEs ? 'No se pudo guardar — revisa la conexión' : 'Could not save — check the connection', { kind: 'error' }); }
     }
 
     async function handleEditSave(itemId) {
@@ -93,6 +95,7 @@ export default function WallTasksAdmin({
             await updateWallTask(location, side, itemId, { task: t });
         } catch (err) {
             console.warn('updateWallTask failed:', err);
+            toast(isEs ? 'No se pudo guardar — revisa la conexión' : 'Could not save — check the connection', { kind: 'error' });
         }
         setEditingId(null);
     }
@@ -101,7 +104,7 @@ export default function WallTasksAdmin({
         const toIdx = fromIdx + dir;
         if (toIdx < 0 || toIdx >= items.length) return;
         try { await moveWallTask(location, side, fromIdx, toIdx); }
-        catch (err) { console.warn('moveWallTask failed:', err); }
+        catch (err) { console.warn('moveWallTask failed:', err); toast(isEs ? 'No se pudo guardar — revisa la conexión' : 'Could not save — check the connection', { kind: 'error' }); }
     }
 
     async function handleReset() {
@@ -111,7 +114,7 @@ export default function WallTasksAdmin({
             isEs
         ))) return;
         try { await resetWallTasks(location, side); }
-        catch (err) { console.warn('resetWallTasks failed:', err); }
+        catch (err) { console.warn('resetWallTasks failed:', err); toast(isEs ? 'No se pudo guardar — revisa la conexión' : 'Could not save — check the connection', { kind: 'error' }); }
     }
 
     // Build the wall display URL the manager scans / pastes into the

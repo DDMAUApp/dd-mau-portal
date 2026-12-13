@@ -40,6 +40,7 @@ import { db } from '../firebase';
 import {
     doc, onSnapshot, runTransaction, serverTimestamp,
 } from 'firebase/firestore';
+import { watchdogTransaction } from './firestoreRevive';
 
 function refFor(location, side) {
     return doc(db, 'ops', `wall_tasks_${location}_${side}`);
@@ -79,7 +80,9 @@ function newWallTaskId(side) {
 // second mutator runs against the already-applied first write.
 async function mutateItems(location, side, mutator, extra = {}) {
     const ref = refFor(location, side);
-    await runTransaction(db, async (tx) => {
+    // watchdogTransaction: a stuck connection gets the app's revive +
+    // saving indicator instead of hanging silently (2026-12-12 review).
+    await watchdogTransaction(runTransaction(db, async (tx) => {
         const snap = await tx.get(ref);
         const existing = Array.isArray(snap.data()?.items) ? snap.data().items : [];
         const next = mutator([...existing]);
@@ -90,7 +93,7 @@ async function mutateItems(location, side, mutator, extra = {}) {
             updatedAt: serverTimestamp(),
             ...extra,
         }, { merge: true });
-    });
+    }), undefined, { label: 'wallTasks' });
 }
 
 // Add a task to the end of the list.

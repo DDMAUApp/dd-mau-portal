@@ -3,7 +3,7 @@ import { db, storage } from '../firebase';
 import { TEST_MODE } from '../data/testMode';
 import {
     doc, onSnapshot, query, collection, orderBy, limit, where, serverTimestamp,
-    deleteField, arrayUnion, runTransaction as _fsRunTransaction, increment, FieldPath,
+    deleteField, arrayUnion, arrayRemove, runTransaction as _fsRunTransaction, increment, FieldPath,
     setDoc as _fsSetDoc,
     getDoc as _fsGetDoc,
     getDocs as _fsGetDocs,
@@ -289,6 +289,31 @@ const HARDCODED_SYSCO_CATEGORY_SEED = {
 // and could overwrite the prior day's history doc.
 const _todayKeyFmt = new Intl.DateTimeFormat("en-CA", { timeZone: BUSINESS_TZ, year: "numeric", month: "2-digit", day: "2-digit" });
 const getTodayKey = (d = new Date()) => _todayKeyFmt.format(d); // en-CA emits YYYY-MM-DD
+// Daily checklist rollover, done ONCE and safely (2026-12-12 review): a
+// transaction reads the LIVE server doc and only archives + resets when its
+// date is still not today. Both rollover paths (the midnight tick and the
+// first server snapshot of the day) go through here, so a device waking up
+// hours late — or two devices rolling at the same moment — can no longer
+// write checks:{} over checkmarks staff already made today.
+const _hasRealChecks = (c) => Object.keys(c || {}).some(k => !k.includes("_by") && !k.includes("_at") && !k.includes("_photo") && !k.includes("_followUp") && c[k] === true);
+async function rollChecklistDay(loc, todayKey) {
+    const liveRef = doc(db, "ops", "checklists2_" + loc);
+    return runTransaction(db, async (t) => {
+        const s = await t.get(liveRef);
+        if (!s.exists()) return false;
+        const d = s.data() || {};
+        if (!d.date || d.date === todayKey) return false;          // already rolled (by us or another device)
+        const prev = d.checks || {};
+        if (_hasRealChecks(prev)) {
+            t.set(doc(db, "checklistHistory_" + loc, d.date), {
+                checks: prev, customTasks: d.customTasks || {}, assignments: d.assignments || {}, lists: d.lists || {},
+                date: d.updatedAt || new Date().toISOString(), version: CHECKLIST_VERSION,
+            });
+        }
+        t.update(liveRef, { checks: {}, date: todayKey, updatedAt: new Date().toISOString() });
+        return true;
+    });
+}
 const addDaysKey = (key, n) => {
     // key is YYYY-MM-DD; anchor at noon UTC to avoid DST/zone edges, then add n days.
     const [y, m, day] = key.split("-").map(Number);
@@ -506,11 +531,15 @@ const InventorySyncBadge = memo(function InventorySyncBadge({ status, language, 
     if (!status) return null;
     const es = language === "es";
     const cls = `text-[${size}px] inline-flex items-center gap-1 leading-tight`;
+    // Saving / Saved are TRANSIENT (every tap, ~3 s): they hang in a
+    // zero-height slot so the row never grows and shrinks under the next
+    // tap (rows below used to jump ~18px per tap — 2026-12-12 review).
+    // The sticky error/conflict states below stay in the flow on purpose.
     if (status === 'saving') return (
-        <p className={`${cls} text-amber-700`}><span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />{es ? "Guardando…" : "Saving…"}</p>
+        <span className="relative block h-0 w-full" aria-live="polite"><span className={`${cls} text-amber-700 absolute right-0 top-0 whitespace-nowrap`}><span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />{es ? "Guardando…" : "Saving…"}</span></span>
     );
     if (status === 'saved') return (
-        <p className={`${cls} text-emerald-700`}><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />{es ? "Guardado" : "Saved"}</p>
+        <span className="relative block h-0 w-full" aria-live="polite"><span className={`${cls} text-emerald-700 absolute right-0 top-0 whitespace-nowrap`}><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />{es ? "Guardado" : "Saved"}</span></span>
     );
     if (status === 'error') return (
         <p className={`${cls} text-red-700 font-bold`}><span className="w-1.5 h-1.5 rounded-full bg-red-500" />{es ? "Error al guardar — toca de nuevo" : "Save failed — tap again"}</p>
@@ -596,10 +625,143 @@ const LocationItemRow = memo(function LocationItemRow({
                         {"\u{2713}"} {stamp}
                     </p>
                 )}
-                <InventorySyncBadge status={syncStatus} language={language} size={10} />
+                {/* Always-present slot so the column's gap never appears/disappears with the badge. */}
+                <div className="w-full flex justify-end min-h-0"><InventorySyncBadge status={syncStatus} language={language} size={10} /></div>
             </div>
         </div>
     );
+});
+
+// Header row + labor bubble, split out of Operations (2026-12-12 review):
+// useAppData() re-renders its caller on EVERY app-wide change (each
+// notification, mark-read, shift edit, 86 doc…). Operations only needed
+// `labor` from it, but subscribing there re-rendered the whole ~11k-line
+// page dozens–hundreds of times an hour. Now only this small header does.
+const OpsLaborHeader = memo(function OpsLaborHeader({ language, canView }) {
+    const { labor: laborData } = useAppData();
+    const [showLaborDetails, setShowLaborDetails] = useState(false);
+    return (
+        <>
+                    <div className="flex items-center justify-between gap-3 mb-4">
+                        <h2 className="text-2xl font-black text-dd-text tracking-tight shrink-0">📋 {t("dailyOps", language)}</h2>
+                        {canView && laborData && laborData.laborPercent !== undefined && (() => {
+                            // 2026-05-26 — route through getLaborStatus() so a
+                            // failed Toast scraper (laborCost: 0 with real
+                            // netSales) shows a red "—" pill with the
+                            // "Toast scraper offline" hint instead of a
+                            // deceptive green "0.0%". Outage context in
+                            // src/data/labor.js.
+                            const laborStatus = getLaborStatus(laborData);
+                            const pct = laborStatus.laborPercent;
+                            const updatedAt = laborStatus.updatedAt;
+                            const minutesAgo = laborStatus.minutesAgo;
+                            const isStale = laborStatus.isStale;
+                            const isBroken = laborStatus.isBroken;
+                            const color = isBroken
+                                ? { bg: "bg-red-50",     border: "border-red-300",     text: "text-red-700",     emoji: "\u{26A0}\u{FE0F}" }
+                                : pct == null ? { bg: "bg-gray-50", border: "border-gray-300", text: "text-gray-500", emoji: "\u{1F4CA}" }
+                                : pct <= 22 ? { bg: "bg-emerald-50", border: "border-emerald-300", text: "text-emerald-700", emoji: "\u{2705}" }
+                                : pct <= 27 ? { bg: "bg-amber-50",   border: "border-amber-300",   text: "text-amber-700",   emoji: "\u{26A0}\u{FE0F}" }
+                                :             { bg: "bg-red-50",     border: "border-red-300",     text: "text-red-700",     emoji: "\u{1F534}" };
+                            const updatedLabel = updatedAt
+                                ? updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+                                : "--";
+                            const agoLabel = minutesAgo === null ? ""
+                                : minutesAgo === 0 ? (language === "es" ? "ahora" : "just now")
+                                : `${minutesAgo} min`;
+                            const titleHint = isBroken
+                                ? getLaborStatusHint(laborStatus, language)
+                                : `${t("laborPercent", language)} · ${updatedLabel}${agoLabel ? ` (${agoLabel})` : ""}`;
+                            return (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowLaborDetails(v => !v)}
+                                    title={titleHint}
+                                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-sm font-black tabular-nums shadow-sm transition active:scale-95 ${color.bg} ${color.border} ${color.text}`}
+                                >
+                                    <span className="text-base leading-none">{color.emoji}</span>
+                                    <span>{pct != null ? pct.toFixed(1) + "%" : "—"}</span>
+                                    {isStale && !isBroken && <span className="text-[10px] opacity-70">⏱</span>}
+                                </button>
+                            );
+                        })()}
+                    </div>
+
+                    {/* Expanded labor details — pops out under the header
+                        when the bubble is tapped. Carries the original
+                        information that used to live in the full-width card
+                        (last updated time, minutes-ago, progress bar with
+                        the 25% target marker) for managers who actually
+                        want the breakdown, without forcing it on every
+                        page load. Renders null when collapsed OR when the
+                        viewer can't see labor at all. */}
+                    {showLaborDetails && canView && laborData && laborData.laborPercent !== undefined && (() => {
+                        const laborStatus = getLaborStatus(laborData);
+                        const pct = laborStatus.laborPercent;
+                        const updatedAt = laborStatus.updatedAt;
+                        const minutesAgo = laborStatus.minutesAgo;
+                        const isStale = laborStatus.isStale;
+                        const isBroken = laborStatus.isBroken;
+                        return (
+                            <div className="bg-white border border-dd-line rounded-xl p-3 mb-4 shadow-sm">
+                                <div className="flex items-baseline justify-between text-xs mb-2">
+                                    <span className="font-semibold text-gray-500 uppercase tracking-wider">{t("laborPercent", language)}</span>
+                                    <span className={(isStale || isBroken) ? "text-red-500 font-bold" : "text-gray-400"}>
+                                        {(isStale || isBroken) ? "⚠️ " : ""}
+                                        {updatedAt ? updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "--"}
+                                        {minutesAgo !== null && (
+                                            <> · {minutesAgo === 0 ? (language === "es" ? "ahora" : "just now") : `${minutesAgo} min`}</>
+                                        )}
+                                    </span>
+                                </div>
+                                {/* When the scraper is broken (laborCost: 0 with real
+                                    netSales), drop the progress bar — its 0%-width
+                                    rendering looks like "great labor cost!" which is
+                                    the opposite of what's happening. Show a copy
+                                    line pointing at the actual fix instead. */}
+                                {isBroken ? (
+                                    <p className="text-[11px] text-red-600 font-semibold">
+                                        {language === "es"
+                                            ? "Toast no devolvió costo de mano de obra — revisa el scraper en Railway."
+                                            : "Toast returned $0 labor cost — check the scraper on Railway."}
+                                    </p>
+                                ) : (
+                                    <div className="relative">
+                                        <div className="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
+                                            <div className="h-full rounded-full transition-all duration-500"
+                                                style={{
+                                                    width: Math.min(pct / 37.5 * 100, 100) + "%",
+                                                    backgroundColor: pct <= 22 ? "#10b981" : pct <= 27 ? "#f59e0b" : "#ef4444"
+                                                }} />
+                                        </div>
+                                        <div className="absolute top-0 h-2 border-r-2 border-gray-600" style={{ left: (25 / 37.5 * 100) + "%" }}>
+                                            <div className="absolute -top-4 -translate-x-1/2 text-[9px] font-bold text-gray-500">25%</div>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
+
+        </>
+    );
+});
+
+// Live "N min left / overdue" for a deadline alert, with its own 30 s tick
+// so the countdown never re-renders the whole Operations page. Bilingual.
+const AlertMinutes = memo(function AlertMinutes({ type, deadline, fallback, es }) {
+    const [nowMin, setNowMin] = useState(() => getBusinessMinutesNow());
+    useEffect(() => {
+        const t = setInterval(() => setNowMin(getBusinessMinutesNow()), 30000);
+        return () => clearInterval(t);
+    }, []);
+    if (!Number.isFinite(deadline)) return <>{fallback}</>;
+    if (type === "overdue") {
+        const over = Math.max(0, nowMin - deadline);
+        return <>{over === 0 ? (es ? "Vence AHORA" : "Due NOW") : (es ? `${over} min vencida` : `${over} min overdue`)}</>;
+    }
+    const left = Math.max(0, deadline - nowMin);
+    return <>{es ? `${left} min restantes` : `${left} min left`}</>;
 });
 
 export default function Operations({ language, staffList, staffName, storeLocation, onGoHome }) {
@@ -1018,7 +1180,10 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         else if (r.urgency === 'tomorrow') tomorrow++;
                         else later++;
                     }
-                    setSauceCounts({ today, tomorrow, later, total: reqs.length });
+                    // Same counts → keep the same object (no full-page re-render
+                    // on every sauce-doc edit). 2026-12-12 review.
+                    setSauceCounts(prev => (prev.today === today && prev.tomorrow === tomorrow && prev.later === later && prev.total === reqs.length)
+                        ? prev : { today, tomorrow, later, total: reqs.length });
                 }, (e) => console.warn('sauce counts subscribe:', e));
                 return () => { alive = false; unsub(); };
             }, [checklistSide, storeLocation]);
@@ -1560,6 +1725,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
 
             const [breakPlan, setBreakPlan] = useState({ stations: {}, waves: {} });
             const [breakPlanSaved, setBreakPlanSaved] = useState(false);
+            const [breakPlanLoaded, setBreakPlanLoaded] = useState(false);
             const [breakWaveTimes, setBreakWaveTimes] = useState(DEFAULT_BREAK_WAVES.map(w => w.time));
             const [breakDate, setBreakDate] = useState(() => getTodayKey());
 
@@ -1592,13 +1758,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // `ops/labor_<storeLocation>`, which in 'both' admin mode
             // pointed at the non-existent doc `ops/labor_both`. The
             // context's resolveLocDoc maps 'both' → webster.
-            const { labor: laborData } = useAppData();
+            // labor: read inside <OpsLaborHeader> (see there) — not here.
             // Toggle for the expanded labor breakdown panel. The corner
             // bubble shows the % at a glance; tapping it pops the time +
             // progress bar + 25% target marker out underneath. Default
             // collapsed so a fresh page load doesn't dedicate a whole
             // row to labor info every time.
-            const [showLaborDetails, setShowLaborDetails] = useState(false);
             // FOH_ROLES_LIST hoisted to module scope so the useMemo dep
             // array doesn't churn on every render.
             //
@@ -1607,11 +1772,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // the planner actually uses; everything outside the planner
             // keeps using bohStaff (kitchen-skills-matrix elsewhere etc).
             const bohStaff = useMemo(
-                () => (staffList || []).filter(s => s.role && !FOH_ROLES_LIST.includes(s.role) && (s.location === storeLocation || s.location === "both")),
+                () => (staffList || []).filter(s => s.role && !FOH_ROLES_LIST.includes(s.role) && (s.location === checklistLoc || s.location === "both")),
                 [staffList, storeLocation]
             );
             const fohStaff = useMemo(
-                () => (staffList || []).filter(s => s.role && FOH_ROLES_LIST.includes(s.role) && (s.location === storeLocation || s.location === "both")),
+                () => (staffList || []).filter(s => s.role && FOH_ROLES_LIST.includes(s.role) && (s.location === checklistLoc || s.location === "both")),
                 [staffList, storeLocation]
             );
             const breakStaff = breakSide === 'FOH' ? fohStaff : bohStaff;
@@ -2007,8 +2172,15 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         setVendorMatches(snap.data());
                     } else {
                         const initial = { sysco: HARDCODED_SYSCO_MATCH_SEED, usfoods: {} };
-                        setDoc(matchesRef, initial)
-                            .catch(err => console.error("vendor_matches seed error:", err));
+                        // Server-confirmed missing only + create-only (an offline
+                        // empty cache also says "missing"; the queued overwrite
+                        // reset every admin match edit). 2026-12-12 review.
+                        if (!snap.metadata?.fromCache) {
+                            runTransaction(db, async (t) => {
+                                const cur = await t.get(matchesRef);
+                                if (!cur.exists()) t.set(matchesRef, initial);
+                            }).catch(err => console.error("vendor_matches seed error:", err));
+                        }
                         setVendorMatches(initial);
                     }
                 }, (err) => console.error("vendor_matches listener:", err));
@@ -2022,8 +2194,15 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         setVendorCategories(snap.data());
                     } else {
                         const initial = { sysco: HARDCODED_SYSCO_CATEGORY_SEED, usfoods: {} };
-                        setDoc(catsRef, initial)
-                            .catch(err => console.error("vendor_categories seed error:", err));
+                        // Server-confirmed missing only + create-only (an offline
+                        // empty cache also says "missing"; the queued overwrite
+                        // reset every admin match edit). 2026-12-12 review.
+                        if (!snap.metadata?.fromCache) {
+                            runTransaction(db, async (t) => {
+                                const cur = await t.get(catsRef);
+                                if (!cur.exists()) t.set(catsRef, initial);
+                            }).catch(err => console.error("vendor_categories seed error:", err));
+                        }
                         setVendorCategories(initial);
                     }
                 }, (err) => console.error("vendor_categories listener:", err));
@@ -2106,7 +2285,18 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // live doc) so partial failures can't leave us in a half-merged state and a
             // concurrent edit on another tablet isn't clobbered. Updates target by ID,
             // not index, so source removal in the same category doesn't break the lookup.
+            // 2026-12-12 review: in "Both" view, list edits wrote to the phantom
+            // ops/inventory_both doc (toast said "added", but no store saw it).
+            // Counting already refuses in Both; list edits now do too.
+            const blockBothListEdit = () => {
+                if (storeLocation !== 'both') return false;
+                toast(language === 'es'
+                    ? 'Elige Webster o Maryland (arriba) para editar la lista'
+                    : 'Pick Webster or Maryland (top toggle) to edit the list', { kind: 'error' });
+                return true;
+            };
             const mergeMasterItems = async (sourceCatIdx, sourceItemIdx, targetCatIdx, targetItemIdx) => {
+                if (blockBothListEdit()) return false;
                 const sourceCat = customInventory[sourceCatIdx];
                 const targetCat = customInventory[targetCatIdx];
                 if (!sourceCat || !targetCat) {
@@ -2301,6 +2491,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // the master list (and the daily count view) renders, so this lets admin curate
             // the on-screen layout without touching inventory.js.
             const moveItem = async (catIdx, itemIdx, direction) => {
+                if (blockBothListEdit()) return;
                 const cat = customInventory[catIdx];
                 if (!cat) return;
                 const targetIdx = itemIdx + direction;
@@ -2374,7 +2565,8 @@ export default function Operations({ language, staffList, staffName, storeLocati
             };
 
             const renameStation = (stationId, newName) => {
-                const updated = customStations.map(s => s.id === stationId ? { ...s, nameEn: newName, nameEs: newName } : s);
+                // Keep a real Spanish name (only follow along if it was never translated). 2026-12-12 review.
+                const updated = customStations.map(s => s.id === stationId ? { ...s, nameEn: newName, nameEs: (!s.nameEs || s.nameEs === s.nameEn) ? newName : s.nameEs } : s);
                 setCustomStations(updated);
                 saveStations(updated);
             };
@@ -2462,10 +2654,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 // Reset plan while loading new date/location/side
                 setBreakPlan({ stations: {}, waves: {} });
                 setBreakWaveTimes(DEFAULT_BREAK_WAVES.map(w => w.time));
+                setBreakPlanLoaded(false);
                 let cancelled = false;
-                const docId = "breakPlan_" + storeLocation + "_" + breakSide + "_" + breakDate;
+                const docId = "breakPlan_" + checklistLoc + "_" + breakSide + "_" + breakDate;
                 const unsubBreakPlan = onSnapshot(doc(db, "ops", docId), (docSnap) => {
                     if (cancelled) return;
+                    if (!docSnap.metadata.fromCache) setBreakPlanLoaded(true);
                     if (docSnap.exists()) {
                         setBreakPlan(docSnap.data().plan || { stations: {}, waves: {} });
                         if (docSnap.data().waveTimes) setBreakWaveTimes(docSnap.data().waveTimes);
@@ -2473,7 +2667,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         // BOH only: fall back to the pre-side-split key
                         // (breakPlan_{loc}_{date}) so existing data shows
                         // up. First save to the new key supersedes it.
-                        const legacyId = "breakPlan_" + storeLocation + "_" + breakDate;
+                        const legacyId = "breakPlan_" + checklistLoc + "_" + breakDate;
                         getDoc(doc(db, "ops", legacyId)).then((legacy) => {
                             if (cancelled) return;
                             if (legacy.exists() && legacy.data()?.plan) {
@@ -2502,11 +2696,21 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 return () => { cancelled = true; unsubBreakPlan(); };
             }, [breakDate, storeLocation, breakSide]);
 
-            const breakPlanDocRef = () => doc(db, "ops", "breakPlan_" + storeLocation + "_" + breakSide + "_" + breakDate);
+            const breakPlanDocRef = () => doc(db, "ops", "breakPlan_" + checklistLoc + "_" + breakSide + "_" + breakDate);
             // Race-safe break-plan mutator. Pass (livePlan, liveTimes) => { plan, times }.
             // Two shift leads adjusting different stations / wave breakers concurrently
             // used to clobber each other (full-doc setDoc). Now both edits land.
             const mutateBreakPlan = async (transformer) => {
+                // Show the change NOW (2026-12-12 review): the screen used to wait
+                // for the server round trip, so chips/dropdowns/time boxes snapped
+                // back and a quick second tap toggled twice. The transaction below
+                // still applies it to the LIVE plan; on failure we put it back.
+                const prevPlan = breakPlan, prevTimes = breakWaveTimes;
+                try {
+                    const opt = transformer(breakPlan, breakWaveTimes) || {};
+                    if (opt.plan != null) setBreakPlan(opt.plan);
+                    if (opt.times != null) setBreakWaveTimes(opt.times);
+                } catch { /* optimistic preview only */ }
                 try {
                     const next = await runTransaction(db, async (txn) => {
                         const snap = await txn.get(breakPlanDocRef());
@@ -2532,6 +2736,8 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     return next;
                 } catch (err) {
                     console.error("Error saving break plan:", err);
+                    setBreakPlan(prevPlan);
+                    setBreakWaveTimes(prevTimes);
                     toast(language === "es" ? "Error al guardar plan de breaks" : "Break plan save failed", { kind: 'error' });
                     return null;
                 }
@@ -2587,12 +2793,14 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // two shift leads tapping different people in the same wave both
             // land instead of clobbering each other.
             const toggleBreaker = (waveId, personName) => {
+                // Decide on/off from what the person SAW when they tapped, then
+                // apply that (idempotently) to the live list — a blind flip of
+                // the live value could undo itself on a slow double tap.
+                const wantOn = !getWaveBreakers(waveId).includes(personName);
                 mutateBreakPlan((livePlan) => {
                     const liveBreakers = (livePlan.waves || {})[waveId + "_breakers"] || [];
-                    const next = [...liveBreakers];
-                    const idx = next.indexOf(personName);
-                    if (idx >= 0) next.splice(idx, 1);
-                    else next.push(personName);
+                    const next = liveBreakers.filter(n => n !== personName);
+                    if (wantOn) next.push(personName);
                     return { plan: { ...livePlan, waves: { ...(livePlan.waves || {}), [waveId + "_breakers"]: next } } };
                 });
             };
@@ -2669,6 +2877,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 setChecks({}); // wrapper — syncs checksRef synchronously
                 setDeliveryDate(null);
                 setInventorySyncStatus({});
+                setCartVendorOverride({});   // one store's vendor plan must not carry into the other's order
                 // Ref mirrors must clear NOW, not via their mirror effects
                 // (those only run after the next commit) — the stability
                 // guard and the pending-count reconciler read them the
@@ -2734,22 +2943,13 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         // (else-branch below), and the server snapshot that follows
                         // seconds later does the rollover if it's genuinely stale.
                         if (data.date && data.date !== todayKey && !docSnap.metadata.fromCache) {
-                            // Save the previous day's completed state to history before resetting
-                            try {
-                                const prevChecks = data.checks || {};
-                                const hasAnyChecks = Object.keys(prevChecks).some(k => !k.includes("_by") && !k.includes("_at") && !k.includes("_photo") && !k.includes("_followUp") && prevChecks[k] === true);
-                                if (hasAnyChecks) {
-                                    await setDoc(doc(db, "checklistHistory_" + checklistLoc, data.date), {
-                                        checks: prevChecks, customTasks: data.customTasks || {}, assignments: data.assignments || {}, lists: data.lists || {}, date: data.updatedAt || new Date().toISOString(), version: CHECKLIST_VERSION
-                                    });
-                                }
-                            } catch (err) { console.error("Error saving prev day history:", err); }
+                            // Archive + reset in ONE transaction that re-checks
+                            // the live date (see rollChecklistDay). Paint empty
+                            // now; the next snapshot carries the real state.
                             setChecks({});
                             setChecklistDate(todayKey);
-                            // Also reset the Firestore doc for the new day with empty checks
-                            try {
-                                await updateDoc(doc(db, "ops", "checklists2_" + checklistLoc), { checks: {}, date: todayKey, updatedAt: new Date().toISOString() });
-                            } catch (err) { console.error("Error resetting for new day:", err); }
+                            try { await rollChecklistDay(checklistLoc, todayKey); }
+                            catch (err) { console.error("Error rolling checklist to the new day:", err); }
                         } else {
                             // PERF (2026-07-27 audit): with includeMetadataChanges
                             // this handler fired on our own write echoes and
@@ -2780,7 +2980,9 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         if (data.assignments && !sameDoc(data.assignments, checklistAssignmentsRef.current || {})) setChecklistAssignments(data.assignments);
                         // Load multi-list data
                         if (data.lists) {
-                            setChecklistLists(data.lists);
+                            // Same-data skip like its siblings — every own-write
+                            // echo otherwise re-rendered the whole page.
+                            if (!sameDoc(data.lists, checklistListsRef.current)) setChecklistLists(data.lists);
                         } else {
                             // Migrate from old single-list: build lists from assignments
                             const migLists = { FOH: [{ id: "FOH_0", assignee: (data.assignments || {})["FOH_all"] || "" }], BOH: [{ id: "BOH_0", assignee: (data.assignments || {})["BOH_all"] || "" }] };
@@ -3320,6 +3522,10 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 const midnightInterval = setInterval(async () => {
                     const now = getTodayKey();
                     if (now === lastKnownDate) return;
+                    // A Breaks screen left open overnight on "today" follows to
+                    // the new day (was stuck editing yesterday's plan).
+                    const prevDay = lastKnownDate;
+                    setBreakDate(d => (d === prevDay ? now : d));
                     lastKnownDate = now;
                     // ⚠ CRITICAL sleep-wake guard (2026-07-27 audit). A device
                     // suspended on this tab overnight fires this tick once on
@@ -3331,21 +3537,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     // the live doc's date: if it already says today, the
                     // rollover happened — skip entirely.
                     if (checklistDateRef.current === now) return;
-                    const prevChecks = checksRef.current || {};
-                    const hasAnyChecks = Object.keys(prevChecks).some(k => !k.includes("_by") && !k.includes("_at") && !k.includes("_photo") && !k.includes("_followUp") && prevChecks[k] === true);
-                    const prevDate = checklistDateRef.current || addDaysKey(now, -1);
-                    if (hasAnyChecks) {
-                        try {
-                            await setDoc(doc(db, "checklistHistory_" + checklistLoc, prevDate + "_saved"), {
-                                checks: cleanForFirestore(prevChecks), customTasks: cleanForFirestore(customTasksRef.current), assignments: cleanForFirestore(checklistAssignmentsRef.current), lists: cleanForFirestore(checklistListsRef.current), date: new Date().toISOString(), savedBy: "auto-midnight"
-                            });
-                        } catch (err) { console.error("Midnight save error:", err); }
-                    }
-                    setChecks({});
-                    setChecklistDate(now);
-                    try {
-                        await updateDoc(doc(db, "ops", "checklists2_" + checklistLoc), { checks: {}, date: now, updatedAt: new Date().toISOString() });
-                    } catch (err) { console.error("Midnight reset error:", err); }
+                    // Transaction re-reads the live doc: if any device (or our
+                    // snapshot handler) already rolled to today, it does
+                    // nothing — never a blind checks:{} over today's work.
+                    // The resulting snapshot updates this screen.
+                    try { await rollChecklistDay(checklistLoc, now); }
+                    catch (err) { console.error("Midnight rollover error:", err); }
                 }, 60000);
                 return () => clearInterval(midnightInterval);
             }, [storeLocation]);
@@ -3427,7 +3624,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                             const warn30Key = item.id + "_30_" + todayKey;
                             if (currentMinutes >= deadlineMinutes - 30 && currentMinutes < deadlineMinutes && !dismissedAlertsRef.current.has(warn30Key)) {
                                 const minsLeft = deadlineMinutes - currentMinutes;
-                                alerts.push({ key: warn30Key, type: "warning", taskName, timeStr, message: `${minsLeft} min left` });
+                                alerts.push({ key: warn30Key, type: "warning", taskName, timeStr, deadline: deadlineMinutes, message: `${minsLeft} min left` });
                                 // Push to all assignees (idempotent doc IDs so multiple
                                 // devices firing this don't duplicate the FCM trigger).
                                 if (!pushedRemindersRef.current.has(warn30Key)) {
@@ -3445,7 +3642,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                             const dueKey = item.id + "_due_" + todayKey;
                             if (currentMinutes >= deadlineMinutes && !dismissedAlertsRef.current.has(dueKey)) {
                                 const overBy = currentMinutes - deadlineMinutes;
-                                alerts.push({ key: dueKey, type: "overdue", taskName, timeStr, message: overBy === 0 ? "Due NOW" : `${overBy} min overdue` });
+                                alerts.push({ key: dueKey, type: "overdue", taskName, timeStr, deadline: deadlineMinutes, message: overBy === 0 ? "Due NOW" : `${overBy} min overdue` });
                                 if (!pushedRemindersRef.current.has(dueKey)) {
                                     pushedRemindersRef.current.add(dueKey);
                                 for (const a of itemAssignees) {
@@ -3467,10 +3664,13 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 // inventory rows) every 30s even when nothing changed — a manager
                 // just idling on the inventory screen paid a full reconcile twice
                 // a minute. Only update state when the alert set actually changed
-                // (by key + message, so a live countdown still updates).
+                // By KEY only (2026-12-12 review): the minute countdown now
+                // lives in <AlertMinutes> with its own timer — comparing the
+                // message text re-rendered the whole page every minute while
+                // any alert was up.
                 setActiveAlerts(prev => {
                     if (prev.length === alerts.length &&
-                        prev.every((a, i) => a.key === alerts[i].key && a.message === alerts[i].message)) {
+                        prev.every((a, i) => a.key === alerts[i].key)) {
                         return prev; // unchanged — no re-render
                     }
                     return alerts;
@@ -3553,7 +3753,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 // Two shapes: `patch` for updateDoc (can carry a dotted field
                 // path), `seed` for the setDoc-merge fallback (nested only — a
                 // literal dotted field name would NOT merge as a path).
-                const patch = { updatedAt: now, date: todayKey, version: CHECKLIST_VERSION };
+                // Only stamp `date` once this screen is on today: a tap made
+                // while yesterday's cached doc is showing must not mark the doc
+                // as "today" (that skipped the daily reset → yesterday's
+                // checkmarks stayed up all day). 2026-12-12 review.
+                const onToday = checklistDateRef.current === todayKey;
+                const patch = { updatedAt: now, version: CHECKLIST_VERSION, ...(onToday ? { date: todayKey } : {}) };
                 const seed  = { updatedAt: now, date: todayKey, version: CHECKLIST_VERSION };
                 if (checks !== undefined)      { patch.checks = cleanForFirestore(checks); seed.checks = patch.checks; }
                 if (assignments !== undefined) { patch.assignments = cleanForFirestore(assignments); seed.assignments = patch.assignments; }
@@ -3646,7 +3851,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // value of `undefined` → deleteField() removes the key.
             const writeCheckPatch = async (patch) => {
                 const todayKey = getTodayKey();
-                const dotted = { updatedAt: new Date().toISOString(), date: todayKey };
+                const dotted = { updatedAt: new Date().toISOString(), ...(checklistDateRef.current === todayKey ? { date: todayKey } : {}) };
                 for (const k in patch) {
                     const v = patch[k];
                     dotted[`checks.${k}`] = v === undefined ? deleteField() : v;
@@ -3679,7 +3884,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 const dotted = {
                     [`checks.${pKey}`]: arrayUnion(value),
                     updatedAt: new Date().toISOString(),
-                    date: todayKey,
+                    ...(checklistDateRef.current === todayKey ? { date: todayKey } : {}),
                 };
                 const liveRef = doc(db, "ops", "checklists2_" + checklistLoc);
                 const histRef = doc(db, "checklistHistory_" + checklistLoc, todayKey);
@@ -3924,9 +4129,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 const newChecks = { ...cur };
                 if (newArr.length > 0) newChecks[pKey] = newArr; else delete newChecks[pKey];
                 setChecks(newChecks);
-                // Replace the array atomically with a dotted-path write.
-                // (arrayRemove would need exact item match; safer to overwrite.)
-                await writeCheckPatch({ [pKey]: newArr.length > 0 ? newArr : undefined });
+                // arrayRemove of the exact stored note (2026-12-12 review):
+                // rewriting the whole array from this screen's copy erased a
+                // note another device had just added, and a stale index
+                // could delete the wrong one.
+                await writeCheckPatch({ [pKey]: arrayRemove(existing[idx]) });
             };
 
             // ── Push notifications for tasks ──────────────────────────────
@@ -4179,10 +4386,16 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 // Transactional append (2026-08-25 audit): reads the LIVE
                 // array and appends, so a concurrent add/edit on another
                 // device survives (the old whole-array write clobbered it).
+                setQuickAddText("");
                 try {
                     await appendOpsChecklistTask(checklistLoc, checklistSide, item);
-                } catch (e) { console.error('quickAddTask append failed:', e); }
-                setQuickAddText("");
+                } catch (e) {
+                    console.error('quickAddTask append failed:', e);
+                    // Say so + give the text back (it used to vanish while the
+                    // task silently disappeared on the next snapshot).
+                    setQuickAddText(text);
+                    toast(language === 'es' ? 'No se pudo agregar la tarea — revisa la conexión' : 'Could not add the task — check the connection', { kind: 'error' });
+                }
             };
 
             const addChecklistTask = async () => {
@@ -4535,6 +4748,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     // Refresh the per-item "last ordered" summary so the
                     // badge under each item updates without a page reload.
                     reloadLastEnteredByItem().catch(() => {});
+                    return true;
                 } catch (err) {
                     console.error("Error saving inventory snapshot:", err);
                     // 2026-05-30 audit fix — previously a silent console
@@ -4545,6 +4759,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         ? '⚠ No se pudo guardar el inventario. Intenta de nuevo.'
                         : '⚠ Could not save the inventory snapshot. Please try again.',
                         { kind: 'error' });
+                    return false;
                 }
             };
 
@@ -4857,7 +5072,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
                         if (w.atText) update[`countMeta.${itemId}.who.${w.key}.at`] = w.atText;
                     }
                 }
+                // Item ids are shared across stores: a save that lands after a
+                // Webster→Maryland switch must not paint "Saved"/"Save failed" on
+                // the Maryland row (or alert under the wrong store). 2026-12-12.
+                const stillHere = () => storeNowRef.current === loc;
                 const markSaved = () => {
+                    if (!stillHere()) return;
                     setInventorySyncStatus(prev => ({ ...prev, [itemId]: 'saved' }));
                     setTimeout(() => {
                         setInventorySyncStatus(prev => {
@@ -4892,7 +5112,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
                     markSaved();
                     // Low-stock threshold-cross push (negative direction only;
                     // fire-and-forget).
-                    notifyLowStockIfCrossed({ itemId, prevCount, nextCount, delta: nextCount - prevCount }).catch(() => {});
+                    if (stillHere()) notifyLowStockIfCrossed({ itemId, prevCount, nextCount, delta: nextCount - prevCount }).catch(() => {});
                 } catch (err) {
                     if (err?.code === "not-found") {
                         // Doc may not exist yet on first write to a fresh location —
@@ -4914,12 +5134,12 @@ export default function Operations({ language, staffList, staffName, storeLocati
                             if (auditRow) setDoc(doc(collection(db, 'inventory_audits_' + loc)), auditRow).catch(() => {});
                         } catch (e) {
                             console.error("Error creating inventory:", e);
-                            setInventorySyncStatus(prev => ({ ...prev, [itemId]: 'error' }));
+                            if (stillHere()) setInventorySyncStatus(prev => ({ ...prev, [itemId]: 'error' }));
                         }
                     } else {
                         console.error("Error updating inventory:", err);
                         // Sticky error state — visible until a successful retry.
-                        setInventorySyncStatus(prev => ({ ...prev, [itemId]: 'error' }));
+                        if (stillHere()) setInventorySyncStatus(prev => ({ ...prev, [itemId]: 'error' }));
                     }
                 }
             };
@@ -5114,8 +5334,11 @@ export default function Operations({ language, staffList, staffName, storeLocati
                 }
                 setInventorySaving(true);
                 try {
-                    // Save snapshot to history
-                    await saveInventorySnapshot(inventory, customInventory);
+                    // Save snapshot to history. If that FAILED, stop — never zero
+                    // a list that didn't make it into history (2026-12-12 review:
+                    // the reset used to run anyway and the count was gone).
+                    const archived = await saveInventorySnapshot(inventory, customInventory);
+                    if (!archived) { setInventorySaving(false); return; }   // confirm stays open → tap again
                     // Taps made during that round trip opened new windows — land them
                     // too, ahead of the reset write below (review 2026-09-09).
                     try { tapCoalescerRef.current?.flushNow(); } catch { /* best-effort */ }
@@ -5361,6 +5584,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
             };
             // opts.audit() runs after the transformer, so it sees this try's result.
             const mutateInventory = async (transformer, opts = null) => {
+                if (blockBothListEdit()) return null;   // null = "not saved", same as a failed write
                 const attempt = addAttemptRef.current;
                 const ageMs = () => (attempt ? Date.now() - attempt.startedAt : 0);
                 try {
@@ -5419,6 +5643,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
             // DOTTED paths computed from the LIVE maps — never whole-map writes.
             // Resolves { ok: true, plan } | { ok: false, reason: 'missing'|'error' }.
             const commitInventoryCatalog = async (plan) => {
+                if (blockBothListEdit()) return { ok: false, reason: 'blocked' };
                 const ref = inventoryDocRef();
                 try {
                     const out = await runTransaction(db, async (txn) => {
@@ -5531,6 +5756,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
             const quickAddItem = async (sourceCatIdx) => {
                 const input = (writeInValues[sourceCatIdx] || "").trim();
                 if (!input) return;
+                if (blockBothListEdit()) return;
                 const dest = writeInDest[sourceCatIdx] || {};
                 const targetCatIdx = Number.isFinite(dest.catIdx) ? dest.catIdx : sourceCatIdx;
                 const location = (dest.location || '').trim();
@@ -5595,6 +5821,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
             const quickAddItemAtLocation = async (loc, defaultCatIdx) => {
                 const input = (locWriteIn[loc] || '').trim();
                 if (!input) return;
+                if (blockBothListEdit()) return;
                 const catIdx = Number.isFinite(locWriteInCat[loc]) ? locWriteInCat[loc] : defaultCatIdx;
                 const targetName = customInventory[catIdx]?.name;
                 if (!targetName) {
@@ -5673,6 +5900,7 @@ export default function Operations({ language, staffList, staffName, storeLocati
 
             const addInvItem = async (catIdx) => {
                 if (!invNewName.trim()) return;
+                if (blockBothListEdit()) return;
                 const captured = {
                     name: invNewName.trim(), nameEs: invNewNameEs.trim(),
                     supplier: invNewSupplier.trim(), orderDay: invNewOrderDay,
@@ -6856,8 +7084,6 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
             const renderChecklist = () => {
                 const tasks = getCurrentTasks();
                 const allTasks = getAllTasks();
-                const periodStats = getPeriodStats(checklistSide, PERIOD_KEY);
-                const overallStats = getCompletionStats(checklistSide);
 
                 // PERF (2026-08-25 audit): the day-matchers (taskShowsToday /
                 // assigneesOnDay, both Intl-formatter-backed) and
@@ -7004,7 +7230,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                     onChange={e => setTaskFilter(e.target.value)}
                                     className="flex-1 border border-gray-200 rounded-lg px-2 py-1.5 text-xs font-bold bg-white">
                                     <option value="">{language === "es" ? "\u{2014} Todos \u{2014}" : "\u{2014} All Staff \u{2014}"}</option>
-                                    {(staffList || []).filter(s => s.location === storeLocation || s.location === "both").map(s => (
+                                    {(staffList || []).filter(s => s.location === checklistLoc || s.location === "both").map(s => (
                                         <option key={s.id} value={s.name}>{s.name}</option>
                                     ))}
                                 </select>
@@ -7158,7 +7384,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                             <select value="" onChange={e => { if (e.target.value) { const cur = editAssignTo ? (Array.isArray(editAssignTo) ? editAssignTo : [editAssignTo]) : []; if (!cur.includes(e.target.value)) setEditAssignTo([...cur, e.target.value]); } }}
                                                 className="border border-gray-200 rounded px-2 py-1 text-xs flex-1">
                                                 <option value="">{language === "es" ? "\u{2014} Agregar persona \u{2014}" : "\u{2014} Add person \u{2014}"}</option>
-                                                {(staffList || []).filter(s => s.location === storeLocation || s.location === "both").filter(s => !(Array.isArray(editAssignTo) ? editAssignTo : editAssignTo ? [editAssignTo] : []).includes(s.name)).map(s => (
+                                                {(staffList || []).filter(s => s.location === checklistLoc || s.location === "both").filter(s => !(Array.isArray(editAssignTo) ? editAssignTo : editAssignTo ? [editAssignTo] : []).includes(s.name)).map(s => (
                                                     <option key={s.id} value={s.name}>{s.name}</option>
                                                 ))}
                                             </select>
@@ -7262,7 +7488,10 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                             (assign/message/note buttons, photo, links) are excluded. */}
                                         <div className={"flex-1 flex items-start p-3 " + (!editMode && !hasSubtasks ? "cursor-pointer" : "")}
                                             onClick={(!editMode && !hasSubtasks) ? ((e) => {
-                                                if (e.target.closest('button,a,input,textarea,select,label,img')) return;
+                                                // [data-no-toggle]: taps inside an open note / message
+                                                // panel must not complete the task (and fire its
+                                                // on-complete pushes). 2026-12-12 review.
+                                                if (e.target.closest('button,a,input,textarea,select,label,img,[data-no-toggle]')) return;
                                                 toggleCheckItem(item.id, item);
                                             }) : undefined}>
                                             {!editMode && !hasSubtasks && (
@@ -7383,7 +7612,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                                     : (language === 'es' ? 'Enviar mensaje' : 'Send message')}
                                                             </button>
                                                             {isOpen && (
-                                                                <div className="mt-1 bg-purple-50 border border-purple-200 rounded p-2 space-y-2">
+                                                                <div data-no-toggle className="mt-1 bg-purple-50 border border-purple-200 rounded p-2 space-y-2">
                                                                     <div className="text-[10px] text-purple-900">
                                                                         {language === 'es'
                                                                             ? `Se enviará a: ${assignees.join(', ') || '(sin asignados)'}`
@@ -7483,7 +7712,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                                 💬 {comments.length > 0 ? `${comments.length} ${language === "es" ? "nota(s)" : "note(s)"}` : (language === "es" ? "Agregar nota" : "Add note")}
                                                             </button>
                                                             {isOpen && (
-                                                                <div className="mt-1 bg-blue-50 border border-blue-200 rounded p-2 space-y-1">
+                                                                <div data-no-toggle className="mt-1 bg-blue-50 border border-blue-200 rounded p-2 space-y-1">
                                                                     {comments.length === 0 && (
                                                                         <p className="text-[10px] text-gray-500 italic">{language === "es" ? "Aún no hay notas" : "No notes yet"}</p>
                                                                     )}
@@ -7684,7 +7913,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                     <select value="" onChange={e => { if (e.target.value) { const cur = newAssignTo ? (Array.isArray(newAssignTo) ? newAssignTo : [newAssignTo]) : []; if (!cur.includes(e.target.value)) setNewAssignTo([...cur, e.target.value]); } }}
                                         className="border border-gray-200 rounded px-2 py-1 text-xs flex-1">
                                         <option value="">{language === "es" ? "\u{2014} Agregar persona \u{2014}" : "\u{2014} Add person \u{2014}"}</option>
-                                        {(staffList || []).filter(s => s.location === storeLocation || s.location === "both").filter(s => !(Array.isArray(newAssignTo) ? newAssignTo : newAssignTo ? [newAssignTo] : []).includes(s.name)).map(s => (
+                                        {(staffList || []).filter(s => s.location === checklistLoc || s.location === "both").filter(s => !(Array.isArray(newAssignTo) ? newAssignTo : newAssignTo ? [newAssignTo] : []).includes(s.name)).map(s => (
                                             <option key={s.id} value={s.name}>{s.name}</option>
                                         ))}
                                     </select>
@@ -8321,106 +8550,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                         next to the % when the data is >10 min stale so
                         managers don't trust an outdated number; tap the
                         bubble for the full breakdown (time + delta). */}
-                    <div className="flex items-center justify-between gap-3 mb-4">
-                        <h2 className="text-2xl font-black text-dd-text tracking-tight shrink-0">📋 {t("dailyOps", language)}</h2>
-                        {canViewLabor((staffList || []).find(s => s.name === staffName)) && laborData && laborData.laborPercent !== undefined && (() => {
-                            // 2026-05-26 — route through getLaborStatus() so a
-                            // failed Toast scraper (laborCost: 0 with real
-                            // netSales) shows a red "—" pill with the
-                            // "Toast scraper offline" hint instead of a
-                            // deceptive green "0.0%". Outage context in
-                            // src/data/labor.js.
-                            const laborStatus = getLaborStatus(laborData);
-                            const pct = laborStatus.laborPercent;
-                            const updatedAt = laborStatus.updatedAt;
-                            const minutesAgo = laborStatus.minutesAgo;
-                            const isStale = laborStatus.isStale;
-                            const isBroken = laborStatus.isBroken;
-                            const color = isBroken
-                                ? { bg: "bg-red-50",     border: "border-red-300",     text: "text-red-700",     emoji: "\u{26A0}\u{FE0F}" }
-                                : pct == null ? { bg: "bg-gray-50", border: "border-gray-300", text: "text-gray-500", emoji: "\u{1F4CA}" }
-                                : pct <= 22 ? { bg: "bg-emerald-50", border: "border-emerald-300", text: "text-emerald-700", emoji: "\u{2705}" }
-                                : pct <= 27 ? { bg: "bg-amber-50",   border: "border-amber-300",   text: "text-amber-700",   emoji: "\u{26A0}\u{FE0F}" }
-                                :             { bg: "bg-red-50",     border: "border-red-300",     text: "text-red-700",     emoji: "\u{1F534}" };
-                            const updatedLabel = updatedAt
-                                ? updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-                                : "--";
-                            const agoLabel = minutesAgo === null ? ""
-                                : minutesAgo === 0 ? (language === "es" ? "ahora" : "just now")
-                                : `${minutesAgo} min`;
-                            const titleHint = isBroken
-                                ? getLaborStatusHint(laborStatus, language)
-                                : `${t("laborPercent", language)} · ${updatedLabel}${agoLabel ? ` (${agoLabel})` : ""}`;
-                            return (
-                                <button
-                                    type="button"
-                                    onClick={() => setShowLaborDetails(s => !s)}
-                                    title={titleHint}
-                                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-sm font-black tabular-nums shadow-sm transition active:scale-95 ${color.bg} ${color.border} ${color.text}`}
-                                >
-                                    <span className="text-base leading-none">{color.emoji}</span>
-                                    <span>{pct != null ? pct.toFixed(1) + "%" : "—"}</span>
-                                    {isStale && !isBroken && <span className="text-[10px] opacity-70">⏱</span>}
-                                </button>
-                            );
-                        })()}
-                    </div>
-
-                    {/* Expanded labor details — pops out under the header
-                        when the bubble is tapped. Carries the original
-                        information that used to live in the full-width card
-                        (last updated time, minutes-ago, progress bar with
-                        the 25% target marker) for managers who actually
-                        want the breakdown, without forcing it on every
-                        page load. Renders null when collapsed OR when the
-                        viewer can't see labor at all. */}
-                    {showLaborDetails && canViewLabor((staffList || []).find(s => s.name === staffName)) && laborData && laborData.laborPercent !== undefined && (() => {
-                        const laborStatus = getLaborStatus(laborData);
-                        const pct = laborStatus.laborPercent;
-                        const updatedAt = laborStatus.updatedAt;
-                        const minutesAgo = laborStatus.minutesAgo;
-                        const isStale = laborStatus.isStale;
-                        const isBroken = laborStatus.isBroken;
-                        return (
-                            <div className="bg-white border border-dd-line rounded-xl p-3 mb-4 shadow-sm">
-                                <div className="flex items-baseline justify-between text-xs mb-2">
-                                    <span className="font-semibold text-gray-500 uppercase tracking-wider">{t("laborPercent", language)}</span>
-                                    <span className={(isStale || isBroken) ? "text-red-500 font-bold" : "text-gray-400"}>
-                                        {(isStale || isBroken) ? "⚠️ " : ""}
-                                        {updatedAt ? updatedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "--"}
-                                        {minutesAgo !== null && (
-                                            <> · {minutesAgo === 0 ? (language === "es" ? "ahora" : "just now") : `${minutesAgo} min`}</>
-                                        )}
-                                    </span>
-                                </div>
-                                {/* When the scraper is broken (laborCost: 0 with real
-                                    netSales), drop the progress bar — its 0%-width
-                                    rendering looks like "great labor cost!" which is
-                                    the opposite of what's happening. Show a copy
-                                    line pointing at the actual fix instead. */}
-                                {isBroken ? (
-                                    <p className="text-[11px] text-red-600 font-semibold">
-                                        {language === "es"
-                                            ? "Toast no devolvió costo de mano de obra — revisa el scraper en Railway."
-                                            : "Toast returned $0 labor cost — check the scraper on Railway."}
-                                    </p>
-                                ) : (
-                                    <div className="relative">
-                                        <div className="w-full h-2 bg-gray-200 rounded-full overflow-hidden">
-                                            <div className="h-full rounded-full transition-all duration-500"
-                                                style={{
-                                                    width: Math.min(pct / 37.5 * 100, 100) + "%",
-                                                    backgroundColor: pct <= 22 ? "#10b981" : pct <= 27 ? "#f59e0b" : "#ef4444"
-                                                }} />
-                                        </div>
-                                        <div className="absolute top-0 h-2 border-r-2 border-gray-600" style={{ left: (25 / 37.5 * 100) + "%" }}>
-                                            <div className="absolute -top-4 -translate-x-1/2 text-[9px] font-bold text-gray-500">25%</div>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        );
-                    })()}
+                    <OpsLaborHeader language={language} canView={canViewLabor((staffList || []).find(s => s.name === staffName))} />
 
                     {/* Operations sub-tabs — underline style.
                         Andrew 2026-05-23: was a single filled-pill bar that
@@ -8518,7 +8648,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                     {activeAlerts.length > 0 && (
                         <div className="space-y-2 mb-3">
                             {activeAlerts.map(a => (
-                                <div key={a.key} className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border-2 shadow-sm animate-pulse ${
+                                <div key={a.key} className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border-2 shadow-sm motion-safe:animate-pulse ${
                                     a.type === "overdue" ? "bg-red-50 border-red-300" : "bg-yellow-50 border-yellow-300"
                                 }`}>
                                     <span className="text-xl">{a.type === "overdue" ? "\u{1F6A8}" : "\u{23F0}"}</span>
@@ -8528,9 +8658,10 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                         </p>
                                         <p className={`text-xs ${a.type === "overdue" ? "text-red-500" : "text-yellow-600"}`}>
                                             {a.type === "overdue"
-                                                ? (language === "es" ? `Venció a las ${a.timeStr} \u{2014} ${a.message}` : `Due at ${a.timeStr} \u{2014} ${a.message}`)
-                                                : (language === "es" ? `Vence a las ${a.timeStr} \u{2014} ${a.message}` : `Due at ${a.timeStr} \u{2014} ${a.message}`)
+                                                ? (language === "es" ? `Venció a las ${a.timeStr} \u{2014} ` : `Due at ${a.timeStr} \u{2014} `)
+                                                : (language === "es" ? `Vence a las ${a.timeStr} \u{2014} ` : `Due at ${a.timeStr} \u{2014} `)
                                             }
+                                            <AlertMinutes type={a.type} deadline={a.deadline} fallback={a.message} es={language === "es"} />
                                         </p>
                                     </div>
                                     <button onClick={() => dismissAlert(a.key)}
@@ -8567,6 +8698,8 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                 staffName={staffName}
                                 staffList={staffList}
                                 isAdmin={currentIsAdmin}
+                                isManager={currentIsManagerOp}
+                                isShiftLead={!!(currentStaffRecord_op?.shiftLead || currentStaffRecord_op?.isShiftLead)}
                             />
                         </Suspense>
                     )}
@@ -11327,8 +11460,13 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                             </div>
 
                             <div className="flex items-center justify-between">
-                                <p className="text-sm text-gray-600">
-                                    {language === "es" ? "Asigna estaciones y planifica los breaks" : "Assign stations & plan breaks"}
+                                <p className={`text-sm ${breakPlanSaved ? 'text-green-700 font-bold' : 'text-gray-600'}`}>
+                                    {/* "Saved" shows in place of the subtitle (same line) — the
+                                        old banner above the planner shifted every chip under a
+                                        finger for 2 s after each tap. 2026-12-12 review. */}
+                                    {breakPlanSaved
+                                        ? (language === "es" ? "\u{2713} Guardado" : "\u{2713} Saved")
+                                        : (language === "es" ? "Asigna estaciones y planifica los breaks" : "Assign stations & plan breaks")}
                                 </p>
                                 <div className="flex gap-2">
                                     <button onClick={() => setShowMatrix(!showMatrix)} className={`text-xs underline ${showMatrix ? "text-mint-700 font-bold" : "text-blue-500"}`}>
@@ -11339,27 +11477,26 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                     </button>
                                 </div>
                             </div>
-                            {breakPlanSaved && (
-                                <div className="bg-green-100 border border-green-300 text-green-700 text-sm rounded-lg px-3 py-2 text-center font-bold">
-                                    {language === "es" ? "\u{2713} Guardado" : "\u{2713} Saved"}
-                                </div>
-                            )}
 
                             {/* Copy from another day */}
-                            {breakDate !== getTodayKey() && Object.keys(breakPlan.stations || {}).length === 0 && (
+                            {breakPlanLoaded && breakDate !== getTodayKey() && Object.keys(breakPlan.stations || {}).length === 0 && (
                                 <button onClick={async () => {
                                     // Side-suffixed key (2026-05-25). For BOH, fall back to
                                     // the pre-side-split key if the new one is empty.
-                                    let todayDocSnap = await getDoc(doc(db, "ops", "breakPlan_" + storeLocation + "_" + breakSide + "_" + getTodayKey()));
+                                    let todayDocSnap = await getDoc(doc(db, "ops", "breakPlan_" + checklistLoc + "_" + breakSide + "_" + getTodayKey()));
                                     if (!todayDocSnap.exists() && breakSide === 'BOH') {
-                                        todayDocSnap = await getDoc(doc(db, "ops", "breakPlan_" + storeLocation + "_" + getTodayKey()));
+                                        todayDocSnap = await getDoc(doc(db, "ops", "breakPlan_" + checklistLoc + "_" + getTodayKey()));
                                     }
                                     if (todayDocSnap.exists() && todayDocSnap.data().plan) {
                                         const plan = todayDocSnap.data().plan;
                                         const times = todayDocSnap.data().waveTimes || DEFAULT_BREAK_WAVES.map(w => w.time);
-                                        setBreakPlan(plan);
-                                        setBreakWaveTimes(times);
-                                        saveBreakPlan(plan, times);
+                                        // Copy only into an EMPTY plan, checked against the
+                                        // live doc in a transaction — a full overwrite used to
+                                        // wipe a day whose plan just hadn't loaded yet.
+                                        mutateBreakPlan((livePlan) => {
+                                            const liveEmpty = Object.keys(livePlan?.stations || {}).length === 0 && Object.keys(livePlan?.waves || {}).length === 0;
+                                            return liveEmpty ? { plan, times } : {};
+                                        });
                                     } else {
                                         toast(language === "es" ? "No hay plan para hoy" : "No plan for today to copy");
                                     }
@@ -11513,7 +11650,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                                             breakSide === 'FOH'
                                                                 ? ["Manager", "Owner", "Shift Lead"].includes(s.role)
                                                                 : ["Kitchen Manager", "Asst Kitchen Manager", "Manager", "Shift Lead"].includes(s.role)
-                                                          ) && (s.location === storeLocation || s.location === "both"))
+                                                          ) && (s.location === checklistLoc || s.location === "both"))
                                                         : breakStaff
                                                       ).map(s => (
                                                         <option key={s.id} value={s.name}>{s.name}</option>
@@ -11704,7 +11841,10 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
                                         // before interpolating into the print HTML. `today` comes from
                                         // Date.toLocaleDateString so it's safe, but person names and
                                         // wave-cover names are admin-editable strings.
-                                        const today = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+                                        // The PLAN's date (was today's — printing tomorrow's plan
+                                        // showed today), plus store + side. 2026-12-12 review.
+                                        const today = new Date(breakDate + "T12:00:00").toLocaleDateString(language === "es" ? "es-US" : "en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })
+                                            + " · " + (LOCATION_LABELS[checklistLoc] || checklistLoc) + " · " + breakSide;
                                         const staffMap = getStaffPositionMap();
                                         let html = `<html><head><title>Break Plan - ${escH(today)}</title><style>
                                             * { margin: 0; padding: 0; box-sizing: border-box; }

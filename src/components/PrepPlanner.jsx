@@ -14,16 +14,16 @@
 //
 // Saves live, field-by-field (see src/data/prepPlan.js), so the whole team can
 // work the same list at once — like the inventory count.
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue, memo } from 'react';
 import { db } from '../firebase';
 import { doc, onSnapshot, updateDoc, runTransaction, serverTimestamp, deleteField, FieldPath } from 'firebase/firestore';
-import { watchdogWrite, watchdogTransaction } from '../data/firestoreRevive';
+import { watchdogWrite, watchdogTransaction, resilientSnapshot } from '../data/firestoreRevive';
 import { LOCATION_LABELS } from '../data/staff';
 import { toast } from '../toast';
 import { printViaNative } from '../capacitor-bridge';
 import ModalPortal from './ModalPortal';
 import {
-    PREP_SECTIONS, SEED_VERSION, buildSeedItems, newItemId, sectionOf,
+    unitLabel, PREP_SECTIONS, SEED_VERSION, buildSeedItems, seedUpgradeItems, newItemId, sectionOf,
     chiDayKey, addDays, weekDays, planWeekStart, openDaysFrom, weekdayShort, monthDay, dayLabel, relDayLabel, weekRangeLabel,
     stampLine, normalizeItems, normalizePicks, groupBySection, matchesSearch,
     pickStatus, suggestPrepDay, stableSortPicked, buildWeekCalendar,
@@ -44,7 +44,7 @@ function useToday() {
 
 export default function PrepPlanner({ language, staffName, storeLocation, staffList }) {
     const es = language === 'es';
-    const tx = (en, esT) => (es ? esT : en);
+    const tx = useCallback((en, esT) => (es ? esT : en), [es]);
     const loc = storeLocation === 'both' ? 'webster' : (storeLocation || '');
     const storeLabel = LOCATION_LABELS?.[loc] || loc;
     const today = useToday();
@@ -58,7 +58,7 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
     const defaultSec = mySide === 'foh' ? 'foh' : 'other';
 
     const ref = useMemo(() => (loc ? doc(db, 'ops', `prepPlan_${loc}`) : null), [loc]);
-    const [rawItems, setRawItems] = useState(SEED_ITEMS);
+    const [rawItems, setRawItems] = useState({});
     const [rawPicks, setRawPicks] = useState({});
     const [loaded, setLoaded] = useState(false);
     const seededRef = useRef(new Set());
@@ -66,30 +66,76 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
     // ── Live sync + one-time seed ───────────────────────────────────
     useEffect(() => {
         if (!ref) return undefined;
-        setRawItems(SEED_ITEMS); setRawPicks({}); setLoaded(false);
-        const unsub = onSnapshot(ref, (snap) => {
+        setRawItems({}); setRawPicks({}); setLoaded(false);
+        // resilientSnapshot: an errored listener is dead forever otherwise —
+        // the page would silently stop updating (and taps would act on
+        // stale marks).
+        const stop = resilientSnapshot('prepPlan', (onHealthy, onError) => onSnapshot(ref, (snap) => {
+            onHealthy();
             if (snap.exists()) {
                 const d = snap.data() || {};
                 setRawItems(d.items && typeof d.items === 'object' ? d.items : {});
                 setRawPicks(d.picks && typeof d.picks === 'object' ? d.picks : {});
                 setLoaded(true);
+                // One-time catalog upgrade: add seed rows newer than this
+                // doc's seedVersion, field by field (never touches the team's
+                // items or marks). A transaction so two devices can't both do it.
+                if ((Number(d.seedVersion) || 1) < SEED_VERSION && !seededRef.current.has('up:' + ref.path)) {
+                    seededRef.current.add('up:' + ref.path);
+                    watchdogTransaction(runTransaction(db, async (t) => {
+                        const s = await t.get(ref);
+                        if (!s.exists()) return;
+                        const cur = s.data() || {};
+                        if ((Number(cur.seedVersion) || 1) >= SEED_VERSION) return;
+                        const add = seedUpgradeItems(cur.items, cur.seedVersion);
+                        const pairs = [];
+                        for (const [id, it] of Object.entries(add)) pairs.push(new FieldPath('items', id), it);
+                        t.update(ref, ...pairs, 'seedVersion', SEED_VERSION);
+                    }), undefined, { label: 'prepPlan:seedUpgrade' }).catch(e => {
+                        console.warn('[prepPlan] seed upgrade failed:', e?.message);
+                        seededRef.current.delete('up:' + ref.path);
+                    });
+                }
                 return;
             }
-            setLoaded(true);
+            // No doc yet. Keep showing "Loading…" (taps would fail with
+            // not-found) until the seed lands. Never seed from an offline
+            // cache miss — only when the SERVER says it doesn't exist.
+            if (snap.metadata?.fromCache) return;
             if (seededRef.current.has(ref.path)) return;
             seededRef.current.add(ref.path);
             watchdogTransaction(runTransaction(db, async (t) => {
                 const s = await t.get(ref);
                 if (s.exists()) return; // someone else seeded first
                 t.set(ref, { items: SEED_ITEMS, picks: {}, seedVersion: SEED_VERSION, location: loc, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: staffName || 'system' });
-            }), undefined, { label: 'prepPlan:seed' }).catch(e => console.warn('[prepPlan] seed failed:', e?.message));
-        }, (err) => console.warn('[prepPlan] snapshot error:', err?.message));
-        return () => unsub();
+            }), undefined, { label: 'prepPlan:seed' }).catch(e => {
+                console.warn('[prepPlan] seed failed:', e?.message);
+                seededRef.current.delete(ref.path);   // let the next snapshot try again
+            });
+        }, onError));
+        return () => stop();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ref]);
 
-    const items = useMemo(() => normalizeItems(rawItems), [rawItems]);
-    const picks = useMemo(() => normalizePicks(rawPicks), [rawPicks]);
+    // Reuse the previous object for anything that didn't change, so the
+    // memo'd rows/cards only re-render for the item that actually moved
+    // (every snapshot otherwise builds ~140 fresh objects → whole list redraw).
+    const itemCache = useRef(new Map());
+    const pickCache = useRef(new Map());
+    const items = useMemo(() => normalizeItems(rawItems).map(it => {
+        const key = JSON.stringify(it); const prev = itemCache.current.get(it.id);
+        if (prev && prev.key === key) return prev.v;
+        itemCache.current.set(it.id, { key, v: it }); return it;
+    }), [rawItems]);
+    const picks = useMemo(() => {
+        const out = {};
+        for (const [id, p] of Object.entries(normalizePicks(rawPicks))) {
+            const key = JSON.stringify(p); const prev = pickCache.current.get(id);
+            if (prev && prev.key === key) out[id] = prev.v;
+            else { pickCache.current.set(id, { key, v: p }); out[id] = p; }
+        }
+        return out;
+    }, [rawPicks]);
     const itemById = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
     const pickedRows = useMemo(
         () => Object.entries(picks).filter(([id]) => itemById.has(id)).map(([id, pick]) => ({ id, item: itemById.get(id), pick })),
@@ -107,38 +153,55 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ref, staffName, es]);
 
+    // Latest data for the stable handlers below (memo'd rows keep the same
+    // function identity, so a tap on one row doesn't redraw the other 135).
+    const live = useRef({});
+    live.current = { picks, rawPicks, itemById, items };
     const nowISO = () => new Date().toISOString();
-    const pickItem = (id, extra = {}) => write('pick', FP('picks', id), { by: staffName || '', atISO: nowISO(), need: null, qty: '', note: '', days: {}, done: {}, ...extra });
-    const unpickItem = (id) => {
-        const prev = rawPicks[id];
-        const it = itemById.get(id);
+    // A pick writes only its own stamp fields (+ need if given) — never the
+    // whole object — so a queued offline tap can't wipe a plan a teammate set
+    // on the same item meanwhile. A cleared pick is deleted whole, so a fresh
+    // pick still starts empty.
+    const pickItem = useCallback((id, extra = {}) => {
+        const pairs = [FP('picks', id, 'by'), staffName || '', FP('picks', id, 'atISO'), nowISO()];
+        if (extra.need) pairs.push(FP('picks', id, 'need'), extra.need);
+        return write('pick', ...pairs);
+    }, [write, staffName]);
+    const unpickItem = useCallback((id) => {
+        const prev = live.current.rawPicks[id];
+        const it = live.current.itemById.get(id);
         write('unpick', FP('picks', id), deleteField());
         if (prev) {
             toast(`${tx('Removed', 'Quitado')}: ${it ? (es ? it.es : it.en) : ''}`, {
                 actionLabel: tx('Undo', 'Deshacer'),
-                onAction: () => write('undo-unpick', FP('picks', id), prev),
+                // Only restore if nobody re-marked it meanwhile (else we'd
+                // overwrite their fresh mark with the old copy).
+                onAction: () => { if (!live.current.rawPicks[id]) write('undo-unpick', FP('picks', id), prev); },
                 duration: 5000,
             });
         }
-    };
-    const togglePick = (id) => (picks[id] ? unpickItem(id) : pickItem(id));
-    const setNeed = (id, key) => write('need', FP('picks', id, 'need'), key || null);
-    const toggleDay = (id, key) => {
-        const p = picks[id]; if (!p) return;
+    }, [write, tx, es]);
+    const togglePick = useCallback((id) => (live.current.picks[id] ? unpickItem(id) : pickItem(id)), [unpickItem, pickItem]);
+    const setNeed = useCallback((id, key) => { if (live.current.picks[id]) write('need', FP('picks', id, 'need'), key || null); }, [write]);
+    const toggleDay = useCallback((id, key) => {
+        const p = live.current.picks[id]; if (!p) return;
+        // A day already marked MADE: tapping it un-makes it (same as the
+        // calendar) instead of silently erasing who made it.
+        if (p.done[key]) { write('undone', FP('picks', id, 'done', key), deleteField()); return; }
         if (p.days.includes(key)) write('day-off', FP('picks', id, 'days', key), deleteField(), FP('picks', id, 'done', key), deleteField());
         else write('day-on', FP('picks', id, 'days', key), true);
-    };
-    const toggleDone = (id, key) => {
-        const p = picks[id]; if (!p) return;
+    }, [write]);
+    const toggleDone = useCallback((id, key) => {
+        const p = live.current.picks[id]; if (!p) return;
         if (p.done[key]) write('undone', FP('picks', id, 'done', key), deleteField());
         else write('done', FP('picks', id, 'done', key), { by: staffName || '', atISO: nowISO() }, FP('picks', id, 'days', key), true);
-    };
-    const setText = (id, field, value) => {
-        const p = picks[id]; if (!p) return;
+    }, [write, staffName]);
+    const setText = useCallback((id, field, value) => {
+        const p = live.current.picks[id]; if (!p) return;
         const v = String(value || '').slice(0, 200);
         if ((p[field] || '') === v) return;
         write(field, FP('picks', id, field), v);
-    };
+    }, [write]);
     const addItem = ({ en, es: esName, sec, unit, need }, alsoPickIn) => {
         const alsoPick = alsoPickIn || !!need;   // a need-by day means "we need this" → mark it
         const name = String(en || '').trim();
@@ -154,12 +217,13 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
         const order = Math.max(-1, ...items.filter(i => i.sec === sec).map(i => i.order)) + 1;
         const item = { en: name, es: String(esName || '').trim() || name, sec: sec || 'other', unit: String(unit || '').trim(), order, by: staffName || '', atISO: nowISO() };
         const pairs = [FP('items', id), item];
-        if (alsoPick) pairs.push(FP('picks', id), { by: staffName || '', atISO: nowISO(), need: need || null, qty: '', note: '', days: {}, done: {} });
+        if (alsoPick) pairs.push(FP('picks', id), { by: staffName || '', atISO: nowISO(), need: need || null });
         write('add-item', ...pairs);
         toast(tx(`Added "${name}"`, `Agregado "${item.es}"`));
         return id;
     };
     const saveItem = (id, patch) => {
+        if (!live.current.itemById.has(id)) { toast(tx('That item was just deleted by someone else', 'Alguien acaba de borrar ese artículo')); return; }
         const pairs = [];
         for (const k of ['en', 'es', 'unit', 'sec']) if (patch[k] != null) pairs.push(FP('items', id, k), String(patch[k]).trim());
         if (pairs.length) write('edit-item', ...pairs);
@@ -171,6 +235,7 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
     const [view, setView] = useState(() => { try { return localStorage.getItem(VIEW_KEY) === 'plan' ? 'plan' : 'list'; } catch { return 'list'; } });
     useEffect(() => { try { localStorage.setItem(VIEW_KEY, view); } catch { /* ignore */ } }, [view]);
     const [search, setSearch] = useState('');
+    const searchQ = useDeferredValue(search);   // typing stays instant; the list filters right after
     const [folded, setFolded] = useState({});
     const [editMode, setEditMode] = useState(false);
     const [editing, setEditing] = useState(null);       // item being edited
@@ -183,8 +248,8 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
     useEffect(() => { setWeekKey(k => (k === planWeekStart(addDays(today, -1)) ? planWeekStart(today) : k)); }, [today]);
     const weekKeys = useMemo(() => weekDays(weekKey), [weekKey]);
 
-    const filtered = useMemo(() => items.filter(i => matchesSearch(i, search)), [items, search]);
-    const groups = useMemo(() => groupBySection(filtered, { showEmpty: !search.trim() }), [filtered, search]);
+    const filtered = useMemo(() => items.filter(i => matchesSearch(i, searchQ)), [items, searchQ]);
+    const groups = useMemo(() => groupBySection(filtered, { showEmpty: !searchQ.trim() }), [filtered, searchQ]);
 
     // ── Print ───────────────────────────────────────────────────────
     const doPrint = (html, name) => {
@@ -201,7 +266,7 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
         if (!pickedRows.length) { toast(tx('Nothing picked to prep yet.', 'No hay nada marcado.')); return; }
         doPrint(buildPickedHtml({ rows: pickedRows, ...printArgs }), 'DD Mau To Prep');
     };
-    const printWeek = () => doPrint(buildCalendarHtml({ rows: pickedRows, weekKeys, ...printArgs }), 'DD Mau Prep Week');
+    const printWeek = () => doPrint(buildCalendarHtml({ rows: pickedRows, weekKeys, ...printArgs, portraitGrid: !!window?.Capacitor?.isNativePlatform?.() }), 'DD Mau Prep Week');
 
     if (!loc) return <div className="text-sm text-dd-text-2 p-4">{tx('Pick a store first.', 'Elige una tienda primero.')}</div>;
 
@@ -239,9 +304,9 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
                 </div>
             </div>
 
-            {!loaded && <div className="text-[11px] text-dd-text-2 mb-2">{tx('Loading…', 'Cargando…')}</div>}
-
-            {view === 'list' ? (
+            {!loaded ? (
+                <div className="rounded-xl border border-dd-line bg-white p-6 text-center text-sm text-dd-text-2">{tx('Loading the prep list…', 'Cargando la lista…')}</div>
+            ) : view === 'list' ? (
                 <ListView {...{ es, tx, groups, picks, today, folded, setFolded, search, setSearch, editMode, setEditMode, canEdit,
                     togglePick, setNeed, setEditing, setAdding, nPicked, defaultSec, goPlan: () => setView('plan') }} />
             ) : (
@@ -373,44 +438,50 @@ function ListView({ es, tx, groups, picks, today, folded, setFolded, search, set
     );
 }
 
-function PrepRow({ es, tx, it, pick, today, editMode, togglePick, setNeed, setEditing }) {
+// One row = always the SAME height, marked or not (stamp sits in the second
+// line where the unit is; need-by is a compact dropdown in a fixed slot) —
+// so walking the list and tapping never shifts the next row under a finger,
+// even when a teammate marks something above you. memo: a tap on one row
+// (or a teammate's edit) redraws only that row.
+const PrepRow = memo(function PrepRow({ es, tx, it, pick, today, editMode, togglePick, setNeed, setEditing }) {
     const on = !!pick;
     const name = es ? it.es : it.en;
-    const quick = useMemo(() => openDaysFrom(today, 7), [today]);
+    const unit = unitLabel(it.unit, es);
+    const opts = useMemo(() => {
+        if (!on) return [];
+        const o = openDaysFrom(today, 12);
+        if (pick.need && !o.includes(pick.need)) o.unshift(pick.need);
+        return o;
+    }, [on, today, pick?.need]);
     return (
-        <div className={`transition-colors ${on ? 'bg-amber-50' : 'bg-white'}`}>
-            <div className="flex items-stretch">
-                <button type="button" onClick={() => togglePick(it.id)} aria-pressed={on}
-                    className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 text-left active:bg-amber-100">
-                    <span className={`w-6 h-6 rounded-md border-2 flex items-center justify-center text-sm font-black shrink-0 ${on ? 'bg-amber-400 border-amber-500 text-amber-950' : 'border-gray-300 text-transparent'}`}>✓</span>
-                    <span className="flex-1 min-w-0">
-                        <span className={`block text-[14px] leading-tight break-words ${on ? 'font-black text-amber-950' : 'font-semibold text-dd-text'}`}>{name}</span>
-                        {on && <span className="block text-[11px] text-amber-800 mt-0.5">✓ {stampLine(pick.by, pick.atISO)}{pick.days.length ? ` · ${tx('prep', 'prep')} ${pick.days.map(d => relDayLabel(d, today, es)).join(', ')}` : ''}</span>}
+        <div className={`flex items-stretch transition-colors ${on ? 'bg-amber-50' : 'bg-white'}`}>
+            <button type="button" onClick={() => togglePick(it.id)} aria-pressed={on}
+                className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2 text-left active:bg-amber-100">
+                <span className={`w-6 h-6 rounded-md border-2 flex items-center justify-center text-sm font-black shrink-0 ${on ? 'bg-amber-400 border-amber-500 text-amber-950' : 'border-gray-300 text-transparent'}`}>✓</span>
+                <span className="flex-1 min-w-0">
+                    <span className={`block text-[14px] leading-tight break-words ${on ? 'font-black text-amber-950' : 'font-semibold text-dd-text'}`}>{name}</span>
+                    <span className={`block text-[11px] leading-tight mt-0.5 truncate ${on ? 'text-amber-800' : 'text-dd-text-2'}`}>
+                        {on ? `✓ ${stampLine(pick.by, pick.atISO)}${unit ? ` · ${unit}` : ''}` : (unit || '\u00a0')}
                     </span>
-                    {it.unit && <span className="text-[11px] text-dd-text-2 shrink-0">{it.unit}</span>}
-                </button>
-                {editMode && (
-                    <button type="button" aria-label={tx('Edit', 'Editar')} onClick={() => setEditing(it.id)}
-                        className="px-3 text-sm text-dd-text-2 border-l border-dd-line/60 hover:bg-dd-bg">✎</button>
+                </span>
+            </button>
+            <div className="w-[92px] shrink-0 flex items-center pr-2">
+                {on && (
+                    <select value={pick.need || ''} onChange={e => setNeed(it.id, e.target.value || null)}
+                        aria-label={`${tx('Need by', 'Para')} — ${name}`}
+                        className={`w-full text-[12px] font-bold rounded-lg border px-1 py-1 ${pick.need ? 'border-amber-500 bg-amber-400 text-amber-950' : 'border-amber-200 bg-white text-amber-900'}`}>
+                        <option value="">{tx('Need by…', 'Para…')}</option>
+                        {opts.map(k => <option key={k} value={k}>{k === today ? tx('Today', 'Hoy') : k === addDays(today, 1) ? tx('Tmrw', 'Mañana') : `${weekdayShort(k, es)} ${monthDay(k)}`}</option>)}
+                    </select>
                 )}
             </div>
-            {on && (
-                <div className="flex items-center gap-1 px-3 pb-2 pl-12 overflow-x-auto no-scrollbar">
-                    <span className="text-[11px] font-bold text-amber-900 shrink-0 mr-0.5">{tx('Need by', 'Para')}:</span>
-                    {quick.map(k => (
-                        <button key={k} type="button" aria-label={`${tx('Need by', 'Para')} ${dayLabel(k, es)}`} onClick={() => setNeed(it.id, pick.need === k ? null : k)}
-                            className={`shrink-0 px-2 py-1 rounded-full text-[11px] font-bold border ${pick.need === k ? 'bg-amber-500 text-white border-amber-600' : 'bg-white text-amber-900 border-amber-200'}`}>
-                            {k === today ? tx('Today', 'Hoy') : k === addDays(today, 1) ? tx('Tmrw', 'Mañana') : weekdayShort(k, es)}
-                        </button>
-                    ))}
-                    {pick.need && !quick.includes(pick.need) && (
-                        <span className="shrink-0 px-2 py-1 rounded-full text-[11px] font-bold bg-amber-500 text-white">{dayLabel(pick.need, es)}</span>
-                    )}
-                </div>
+            {editMode && (
+                <button type="button" aria-label={tx('Edit', 'Editar')} onClick={() => setEditing(it.id)}
+                    className="px-3 text-sm text-dd-text-2 border-l border-dd-line/60 hover:bg-dd-bg">✎</button>
             )}
         </div>
     );
-}
+});
 
 // ── To prep — plan each line + week calendar ─────────────────────────
 const STATUS_UI = {
@@ -457,18 +528,18 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
                 <button type="button" aria-label={tx('Next week', 'Semana siguiente')} onClick={() => setWeekKey(addDays(weekKey, 7))} className="w-9 h-9 rounded-lg bg-white border border-dd-line font-black">›</button>
                 {weekKey !== thisWeek && <button type="button" onClick={() => setWeekKey(thisWeek)} className="text-[12px] font-bold px-2.5 py-1.5 rounded-lg bg-white border border-dd-line">{tx('This week', 'Esta semana')}</button>}
                 <div className="flex-1" />
-                {fillable.length > 0 && (
-                    <button type="button" onClick={fillDays} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-amber-400 text-amber-950">⚡ {tx(`Plan ${fillable.length} by need-by`, `Planear ${fillable.length}`)}</button>
-                )}
-                {finished.length > 0 && (
-                    <button type="button" onClick={clearFinished} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line">🧹 {tx(`Clear ${finished.length} made`, `Quitar ${finished.length} hechos`)}</button>
-                )}
+                {/* Always shown (dimmed at 0) — buttons popping in/out moved every card under a finger. */}
+                <button type="button" onClick={fillDays} disabled={!fillable.length}
+                    title={tx('Give every item that has a need-by day a prep day (the day before)', 'Pone día de prep (un día antes) a todo lo que tiene fecha')}
+                    className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-amber-400 text-amber-950 disabled:opacity-40">⚡ {tx(`Plan ${fillable.length} by need-by`, `Planear ${fillable.length}`)}</button>
+                <button type="button" onClick={clearFinished} disabled={!finished.length}
+                    className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line disabled:opacity-40">🧹 {tx(`Clear ${finished.length} made`, `Quitar ${finished.length} hechos`)}</button>
                 <button type="button" onClick={() => setAdding({ sec: defaultSec, en: '', alsoPick: true })} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-dd-green text-white">＋ {tx('Add item', 'Agregar')}</button>
             </div>
 
             {/* Always rendered (fixed height) so it never shifts the cards under a finger. */}
             {sorted.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 text-[11px] font-bold min-h-[20px]">
+                <div className="flex gap-1.5 text-[11px] font-bold h-[22px] overflow-x-auto no-scrollbar whitespace-nowrap">
                     {(attention.none + attention.late + attention.overdue) === 0 && <span className="px-2 py-0.5 rounded-full bg-green-100 text-green-800">✓ {tx('Every item has a prep day', 'Todo tiene día de prep')}</span>}
                     {attention.overdue > 0 && <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800">{attention.overdue} {tx('missed a prep day', 'se pasaron')}</span>}
                     {attention.late > 0 && <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800">{attention.late} {tx('prepped after it’s needed', 'después de cuando se necesita')}</span>}
@@ -484,7 +555,7 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
             ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
                     {sorted.map(r => (
-                        <PlanLine key={r.id} {...{ es, tx, r, today, weekKeys, toggleDay, setNeed, setText, unpickItem }} />
+                        <PlanLine key={r.id} {...{ es, tx, id: r.id, item: r.item, pick: r.pick, today, weekKeys, toggleDay, setNeed, setText, unpickItem }} />
                     ))}
                 </div>
             )}
@@ -532,8 +603,7 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
     );
 }
 
-function PlanLine({ es, tx, r, today, weekKeys, toggleDay, setNeed, setText, unpickItem }) {
-    const { id, item, pick } = r;
+const PlanLine = memo(function PlanLine({ es, tx, id, item, pick, today, weekKeys, toggleDay, setNeed, setText, unpickItem }) {
     const st = pickStatus(pick, today);
     const ui = STATUS_UI[st];
     const outside = pick.days.filter(d => !weekKeys.includes(d));
@@ -562,7 +632,7 @@ function PlanLine({ es, tx, r, today, weekKeys, toggleDay, setNeed, setText, unp
                         {needOpts.map(k => <option key={k} value={k}>{relDayLabel(k, today, es)}{k !== today && k !== addDays(today, 1) ? '' : ` (${monthDay(k)})`}</option>)}
                     </select>
                 </label>
-                <BlurInput value={pick.qty} onCommit={v => setText(id, 'qty', v)} placeholder={item.unit ? tx(`How much (${item.unit})`, `Cuánto (${item.unit})`) : tx('How much', 'Cuánto')}
+                <BlurInput value={pick.qty} onCommit={v => setText(id, 'qty', v)} placeholder={item.unit ? tx(`How much (${item.unit})`, `Cuánto (${unitLabel(item.unit, true)})`) : tx('How much', 'Cuánto')}
                     className="flex-1 min-w-[120px] text-base sm:text-[13px] rounded-lg border border-dd-line px-2 py-1" label={tx('Amount', 'Cantidad')} />
             </div>
 
@@ -593,19 +663,20 @@ function PlanLine({ es, tx, r, today, weekKeys, toggleDay, setNeed, setText, unp
                 className="mt-2 w-full text-base sm:text-[12px] rounded-lg border border-dd-line px-2 py-1" label={tx('Note', 'Nota')} />
         </div>
     );
-}
+});
 
 // Text field that saves on blur / Enter — one write per edit, not per key.
 // Follows the live value until the user starts typing in it.
 function BlurInput({ value, onCommit, placeholder, className, label }) {
     const [v, setV] = useState(value || '');
     const focused = useRef(false);
+    const dirty = useRef(false);   // only save what THIS person typed — tapping in/out must not write back an old value over a teammate's edit
     useEffect(() => { if (!focused.current) setV(value || ''); }, [value]);
     return (
         <input type="text" value={v} aria-label={label} placeholder={placeholder} className={className} maxLength={200}
-            onFocus={() => { focused.current = true; }}
-            onChange={e => setV(e.target.value)}
-            onBlur={() => { focused.current = false; onCommit(v.trim()); }}
+            onFocus={() => { focused.current = true; dirty.current = false; }}
+            onChange={e => { dirty.current = true; setV(e.target.value); }}
+            onBlur={() => { focused.current = false; if (dirty.current) onCommit(v.trim()); else setV(value || ''); dirty.current = false; }}
             onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
     );
 }
@@ -631,9 +702,9 @@ function ItemFields({ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, 
     const field = 'w-full text-base px-3 py-2 rounded-lg border border-dd-line';
     return (
         <div className="space-y-2">
-            <label className="block"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Name (English)', 'Nombre (inglés)')}</span>
+            <label className="block"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Name (English)', 'Nombre')}</span>
                 <input value={en} onChange={e => setEn(e.target.value)} className={field} autoFocus /></label>
-            <label className="block"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Name (Spanish) — optional', 'Nombre (español) — opcional')}</span>
+            <label className="block"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Name (Spanish) — optional', 'Nombre en español — opcional (si el de arriba está en inglés)')}</span>
                 <input value={esName} onChange={e => setEsName(e.target.value)} className={field} /></label>
             <div className="flex gap-2">
                 <label className="block flex-1"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Where it goes', 'Dónde va')}</span>
