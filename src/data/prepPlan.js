@@ -36,6 +36,7 @@ export const PREP_SECTIONS = [
     { key: 'veggies', en: 'Walk-in · Veggies', es: 'Refri · Vegetales', short: ['Veggies', 'Vegetales'], icon: '🥬' },
     { key: 'pho', en: 'Pho & Soups', es: 'Pho y Sopas', short: ['Pho', 'Pho'], icon: '🍜' },
     { key: 'sauces', en: 'Sauces & Seasonings', es: 'Salsas y Sazones', short: ['Sauces', 'Salsas'], icon: '🥫' },
+    { key: 'foh', en: 'Front of House', es: 'Frente', short: ['Front', 'Frente'], icon: '🛎️', alwaysShow: true },
     { key: 'rice', en: 'Rice & Noodles', es: 'Arroz y Fideos', short: ['Rice', 'Arroz'], icon: '🍚' },
     { key: 'drinks', en: 'Drinks', es: 'Bebidas', short: ['Drinks', 'Bebidas'], icon: '🧋' },
     { key: 'sweets', en: 'Sweets', es: 'Postres', short: ['Sweets', 'Postres'], icon: '🍮' },
@@ -184,7 +185,17 @@ export function addDays(key, n) { const d = keyToDate(key); d.setUTCDate(d.getUT
 export const weekdayOf = (key) => keyToDate(key).getUTCDay(); // 0 = Sun
 /** Monday of the week containing `key`. */
 export function weekStart(key) { const wd = weekdayOf(key); return addDays(key, wd === 0 ? -6 : 1 - wd); }
-export function weekDays(startKey) { return Array.from({ length: 7 }, (_, i) => addDays(startKey, i)); }
+// The stores are CLOSED SUNDAY (Andrew 2026-12-12): plan weeks are Mon–Sat.
+export const isClosedDay = (key) => weekdayOf(key) === 0;
+export function weekDays(startKey) { return Array.from({ length: 6 }, (_, i) => addDays(startKey, i)); }
+/** The plan week to show for `today`: this Mon–Sat, or next week's on a Sunday. */
+export function planWeekStart(today) { return isClosedDay(today) ? addDays(today, 1) : weekStart(today); }
+/** The next `n` open days (no Sundays), starting with today if it's open. */
+export function openDaysFrom(today, n) {
+    const out = [];
+    for (let k = today; out.length < n; k = addDays(k, 1)) if (!isClosedDay(k)) out.push(k);
+    return out;
+}
 
 const WD_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WD_ES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
@@ -260,13 +271,13 @@ export function normalizePicks(raw) {
 }
 
 /** Items grouped into sections (walk order), each sorted by order then name. */
-export function groupBySection(items) {
+export function groupBySection(items, opts = {}) {
     const bySec = new Map(PREP_SECTIONS.map(s => [s.key, []]));
     for (const it of items) bySec.get(it.sec)?.push(it);
     const out = [];
     for (const s of PREP_SECTIONS) {
         const list = bySec.get(s.key);
-        if (!list.length) continue;
+        if (!list.length && !(opts.showEmpty && s.alwaysShow)) continue;
         list.sort((a, b) => (a.order - b.order) || a.en.localeCompare(b.en));
         out.push({ section: s, items: list });
     }
@@ -304,8 +315,11 @@ export function pickStatus(pick, today) {
  *  before it's needed, but never earlier than today. */
 export function suggestPrepDay(need, today) {
     if (!isDayKey(need)) return today;
-    const before = addDays(need, -1);
-    return before < today ? today : before;
+    let d = addDays(need, -1);
+    while (isClosedDay(d)) d = addDays(d, -1);   // closed Sunday → Saturday
+    if (d < today) d = today;
+    while (isClosedDay(d) && d < need) d = addDays(d, 1);
+    return d;
 }
 
 /** Sort key for the To-prep list: needs-attention first, then soonest. */
@@ -362,7 +376,7 @@ function printShell(title, body, { landscape = false, es = false } = {}) {
         td.box{width:22px;font-size:15px;line-height:1} td.s{font-size:10px;color:#555} td.w{white-space:nowrap}
         tr.on td{background:#fff7d6;-webkit-print-color-adjust:exact;print-color-adjust:exact} tr{break-inside:avoid}
         .note{font-size:10px;color:#555;font-style:italic}
-        .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+        .cal{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
         .day{border:1px solid #999;border-radius:6px;min-height:300px;break-inside:avoid;overflow:hidden}
         .day h3{margin:0;font-size:11px;background:#255a37;color:#fff;padding:4px 6px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
         .day.today h3{background:#b45309}

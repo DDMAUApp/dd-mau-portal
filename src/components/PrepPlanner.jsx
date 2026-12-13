@@ -18,13 +18,13 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { db } from '../firebase';
 import { doc, onSnapshot, updateDoc, runTransaction, serverTimestamp, deleteField, FieldPath } from 'firebase/firestore';
 import { watchdogWrite, watchdogTransaction } from '../data/firestoreRevive';
-import { isAdmin, isShiftLeadOrAbove, LOCATION_LABELS } from '../data/staff';
+import { LOCATION_LABELS } from '../data/staff';
 import { toast } from '../toast';
 import { printViaNative } from '../capacitor-bridge';
 import ModalPortal from './ModalPortal';
 import {
     PREP_SECTIONS, SEED_VERSION, buildSeedItems, newItemId, sectionOf,
-    chiDayKey, addDays, weekDays, weekdayShort, monthDay, dayLabel, relDayLabel, weekRangeLabel,
+    chiDayKey, addDays, weekDays, planWeekStart, openDaysFrom, weekdayShort, monthDay, dayLabel, relDayLabel, weekRangeLabel,
     stampLine, normalizeItems, normalizePicks, groupBySection, matchesSearch,
     pickStatus, suggestPrepDay, stableSortPicked, buildWeekCalendar,
     buildFullListHtml, buildPickedHtml, buildCalendarHtml,
@@ -49,10 +49,13 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
     const storeLabel = LOCATION_LABELS?.[loc] || loc;
     const today = useToday();
 
-    const me = (staffList || []).find(s => s.name === staffName);
-    // Everyone can pick, plan and add; renaming / deleting list items is for
-    // shift leads and up (same bar as other shared-list edits).
-    const canEdit = isAdmin(staffName, staffList) || (!!me && isShiftLeadOrAbove(me));
+    // Andrew 2026-12-12: "everyone that has access to the operations page can
+    // change it" — so FOH can add their own sauces + need-by days. The page
+    // only renders inside Operations, so reaching it IS the access check.
+    const canEdit = true;
+    // FOH staff adding something new default to the Front of House section.
+    const mySide = (staffList || []).find(x => x.name === staffName)?.scheduleSide;
+    const defaultSec = mySide === 'foh' ? 'foh' : 'other';
 
     const ref = useMemo(() => (loc ? doc(db, 'ops', `prepPlan_${loc}`) : null), [loc]);
     const [rawItems, setRawItems] = useState(SEED_ITEMS);
@@ -136,20 +139,22 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
         if ((p[field] || '') === v) return;
         write(field, FP('picks', id, field), v);
     };
-    const addItem = ({ en, es: esName, sec, unit }, alsoPick) => {
+    const addItem = ({ en, es: esName, sec, unit, need }, alsoPickIn) => {
+        const alsoPick = alsoPickIn || !!need;   // a need-by day means "we need this" → mark it
         const name = String(en || '').trim();
         if (!name) return null;
         const dupe = items.find(i => i.en.toLowerCase() === name.toLowerCase());
         if (dupe) {
             toast(tx(`"${dupe.en}" is already on the list`, `"${dupe.es}" ya está en la lista`));
-            if (alsoPick && !picks[dupe.id]) pickItem(dupe.id);
+            if (alsoPick && !picks[dupe.id]) pickItem(dupe.id, need ? { need } : {});
+            else if (need && picks[dupe.id]) setNeed(dupe.id, need);
             return dupe.id;
         }
         const id = newItemId();
         const order = Math.max(-1, ...items.filter(i => i.sec === sec).map(i => i.order)) + 1;
         const item = { en: name, es: String(esName || '').trim() || name, sec: sec || 'other', unit: String(unit || '').trim(), order, by: staffName || '', atISO: nowISO() };
         const pairs = [FP('items', id), item];
-        if (alsoPick) pairs.push(FP('picks', id), { by: staffName || '', atISO: nowISO(), need: null, qty: '', note: '', days: {}, done: {} });
+        if (alsoPick) pairs.push(FP('picks', id), { by: staffName || '', atISO: nowISO(), need: need || null, qty: '', note: '', days: {}, done: {} });
         write('add-item', ...pairs);
         toast(tx(`Added "${name}"`, `Agregado "${item.es}"`));
         return id;
@@ -171,15 +176,15 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
     const [editing, setEditing] = useState(null);       // item being edited
     const [adding, setAdding] = useState(null);         // { sec, en, alsoPick }
     const [printOpen, setPrintOpen] = useState(false);
-    // The plan window = 7 days starting TODAY (not Mon–Sun): on a Saturday a
-    // calendar week is nearly over, and you only ever plan forward. ‹ › page
-    // by 7; past midnight the window follows today if it was on today.
-    const [weekKey, setWeekKey] = useState(() => chiDayKey());
-    useEffect(() => { setWeekKey(k => (k === addDays(today, -1) ? today : k)); }, [today]);
+    // Plan week = Mon–Sat (closed Sundays; on a Sunday it shows next week).
+    // ‹ › page by a week; when the day rolls over it follows along if it was
+    // on the current week.
+    const [weekKey, setWeekKey] = useState(() => planWeekStart(chiDayKey()));
+    useEffect(() => { setWeekKey(k => (k === planWeekStart(addDays(today, -1)) ? planWeekStart(today) : k)); }, [today]);
     const weekKeys = useMemo(() => weekDays(weekKey), [weekKey]);
 
     const filtered = useMemo(() => items.filter(i => matchesSearch(i, search)), [items, search]);
-    const groups = useMemo(() => groupBySection(filtered), [filtered]);
+    const groups = useMemo(() => groupBySection(filtered, { showEmpty: !search.trim() }), [filtered, search]);
 
     // ── Print ───────────────────────────────────────────────────────
     const doPrint = (html, name) => {
@@ -238,14 +243,14 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
 
             {view === 'list' ? (
                 <ListView {...{ es, tx, groups, picks, today, folded, setFolded, search, setSearch, editMode, setEditMode, canEdit,
-                    togglePick, setNeed, setEditing, setAdding, nPicked, goPlan: () => setView('plan') }} />
+                    togglePick, setNeed, setEditing, setAdding, nPicked, defaultSec, goPlan: () => setView('plan') }} />
             ) : (
                 <PlanView {...{ es, tx, rows: pickedRows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText,
-                    unpickItem, write, setAdding, goList: () => setView('list') }} />
+                    unpickItem, write, setAdding, defaultSec, goList: () => setView('list') }} />
             )}
 
             {adding && (
-                <AddItemModal es={es} tx={tx} initial={adding} onClose={() => setAdding(null)}
+                <AddItemModal es={es} tx={tx} today={today} initial={adding} onClose={() => setAdding(null)}
                     onAdd={(data) => { addItem(data, adding.alsoPick); setAdding(null); }} />
             )}
             {editing && (
@@ -259,7 +264,7 @@ export default function PrepPlanner({ language, staffName, storeLocation, staffL
 
 // ── All prep — the walk-the-store list ───────────────────────────────
 function ListView({ es, tx, groups, picks, today, folded, setFolded, search, setSearch, editMode, setEditMode, canEdit,
-    togglePick, setNeed, setEditing, setAdding, nPicked, goPlan }) {
+    togglePick, setNeed, setEditing, setAdding, nPicked, defaultSec, goPlan }) {
     const searching = !!search.trim();
     const jump = (key) => {
         setFolded(f => ({ ...f, [key]: false }));
@@ -319,6 +324,11 @@ function ListView({ es, tx, groups, picks, today, folded, setFolded, search, set
                         </button>
                         {!isFolded && (
                             <div className="divide-y divide-dd-line/60">
+                                {g.items.length === 0 && (
+                                    <div className="px-3 py-2.5 text-[12px] text-dd-text-2">{key === 'foh'
+                                        ? tx('Front of house: add your sauces and other prep here, with the day you need them by.', 'Frente: agrega tus salsas y otro prep aquí, con el día que las necesitas.')
+                                        : tx('Nothing here yet.', 'Nada aquí todavía.')}</div>
+                                )}
                                 {g.items.map(it => (
                                     <PrepRow key={it.id} {...{ es, tx, it, pick: picks[it.id], today, editMode, togglePick, setNeed, setEditing }} />
                                 ))}
@@ -335,7 +345,7 @@ function ListView({ es, tx, groups, picks, today, folded, setFolded, search, set
             {searching && total === 0 && (
                 <div className="rounded-xl border border-dashed border-dd-line bg-white p-4 text-center">
                     <div className="text-sm text-dd-text-2 mb-2">{tx('Not on the list.', 'No está en la lista.')}</div>
-                    <button type="button" onClick={() => setAdding({ sec: 'other', en: search.trim(), alsoPick: true })}
+                    <button type="button" onClick={() => setAdding({ sec: defaultSec, en: search.trim(), alsoPick: true })}
                         className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white">＋ {tx(`Add "${search.trim()}" and mark it to prep`, `Agregar "${search.trim()}" y marcar`)}</button>
                 </div>
             )}
@@ -366,7 +376,7 @@ function ListView({ es, tx, groups, picks, today, folded, setFolded, search, set
 function PrepRow({ es, tx, it, pick, today, editMode, togglePick, setNeed, setEditing }) {
     const on = !!pick;
     const name = es ? it.es : it.en;
-    const quick = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(today, i)), [today]);
+    const quick = useMemo(() => openDaysFrom(today, 7), [today]);
     return (
         <div className={`transition-colors ${on ? 'bg-amber-50' : 'bg-white'}`}>
             <div className="flex items-stretch">
@@ -388,7 +398,7 @@ function PrepRow({ es, tx, it, pick, today, editMode, togglePick, setNeed, setEd
                 <div className="flex items-center gap-1 px-3 pb-2 pl-12 overflow-x-auto no-scrollbar">
                     <span className="text-[11px] font-bold text-amber-900 shrink-0 mr-0.5">{tx('Need by', 'Para')}:</span>
                     {quick.map(k => (
-                        <button key={k} type="button" onClick={() => setNeed(it.id, pick.need === k ? null : k)}
+                        <button key={k} type="button" aria-label={`${tx('Need by', 'Para')} ${dayLabel(k, es)}`} onClick={() => setNeed(it.id, pick.need === k ? null : k)}
                             className={`shrink-0 px-2 py-1 rounded-full text-[11px] font-bold border ${pick.need === k ? 'bg-amber-500 text-white border-amber-600' : 'bg-white text-amber-900 border-amber-200'}`}>
                             {k === today ? tx('Today', 'Hoy') : k === addDays(today, 1) ? tx('Tmrw', 'Mañana') : weekdayShort(k, es)}
                         </button>
@@ -410,7 +420,7 @@ const STATUS_UI = {
     done: { en: 'Made ✓', es: 'Hecho ✓', cls: 'bg-green-100 text-green-800' },
 };
 
-function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText, unpickItem, write, setAdding, goList }) {
+function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText, unpickItem, write, setAdding, defaultSec, goList }) {
     const sorted = useMemo(() => stableSortPicked(rows), [rows]);
     const attention = useMemo(() => {
         const c = { none: 0, late: 0, overdue: 0 };
@@ -420,7 +430,7 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
     const cal = useMemo(() => buildWeekCalendar(rows, weekKeys), [rows, weekKeys]);
     const fillable = rows.filter(r => r.pick.need && !r.pick.days.length);
     const finished = rows.filter(r => pickStatus(r.pick, today) === 'done');
-    const thisWeek = today;
+    const thisWeek = planWeekStart(today);
 
     const fillDays = () => {
         const pairs = [];
@@ -442,10 +452,10 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
                 <button type="button" aria-label={tx('Previous week', 'Semana anterior')} onClick={() => setWeekKey(addDays(weekKey, -7))} className="w-9 h-9 rounded-lg bg-white border border-dd-line font-black">‹</button>
                 <div className="px-2 text-center min-w-[120px]">
                     <div className="text-[14px] font-black text-dd-text leading-tight">{weekRangeLabel(weekKey, es)}</div>
-                    <div className="text-[10px] font-bold text-dd-text-2">{weekKey === thisWeek ? tx('Next 7 days', 'Próximos 7 días') : weekKey < thisWeek ? tx('Earlier', 'Antes') : tx('Later', 'Después')}</div>
+                    <div className="text-[10px] font-bold text-dd-text-2">{weekKey === thisWeek ? tx('This week · closed Sun', 'Esta semana · cerrado dom') : weekKey === addDays(thisWeek, 7) ? tx('Next week', 'Próxima semana') : weekKey < thisWeek ? tx('Earlier', 'Antes') : tx('Later', 'Después')}</div>
                 </div>
                 <button type="button" aria-label={tx('Next week', 'Semana siguiente')} onClick={() => setWeekKey(addDays(weekKey, 7))} className="w-9 h-9 rounded-lg bg-white border border-dd-line font-black">›</button>
-                {weekKey !== thisWeek && <button type="button" onClick={() => setWeekKey(thisWeek)} className="text-[12px] font-bold px-2.5 py-1.5 rounded-lg bg-white border border-dd-line">{tx('Today', 'Hoy')}</button>}
+                {weekKey !== thisWeek && <button type="button" onClick={() => setWeekKey(thisWeek)} className="text-[12px] font-bold px-2.5 py-1.5 rounded-lg bg-white border border-dd-line">{tx('This week', 'Esta semana')}</button>}
                 <div className="flex-1" />
                 {fillable.length > 0 && (
                     <button type="button" onClick={fillDays} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-amber-400 text-amber-950">⚡ {tx(`Plan ${fillable.length} by need-by`, `Planear ${fillable.length}`)}</button>
@@ -453,7 +463,7 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
                 {finished.length > 0 && (
                     <button type="button" onClick={clearFinished} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line">🧹 {tx(`Clear ${finished.length} made`, `Quitar ${finished.length} hechos`)}</button>
                 )}
-                <button type="button" onClick={() => setAdding({ sec: 'other', en: '', alsoPick: true })} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-dd-green text-white">＋ {tx('Add item', 'Agregar')}</button>
+                <button type="button" onClick={() => setAdding({ sec: defaultSec, en: '', alsoPick: true })} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-dd-green text-white">＋ {tx('Add item', 'Agregar')}</button>
             </div>
 
             {/* Always rendered (fixed height) so it never shifts the cards under a finger. */}
@@ -485,7 +495,7 @@ function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDa
                     <h3 className="font-black text-[15px] text-dd-text">📅 {tx('Week calendar', 'Calendario')} <span className="text-[12px] font-bold text-dd-text-2">{weekRangeLabel(weekKey, es)}</span></h3>
                     <span className="text-[11px] text-dd-text-2 font-semibold">{tx('Tap an item when it’s made.', 'Toca cuando esté hecho.')}</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2">
                     {weekKeys.map(k => {
                         const c = cal[k];
                         const isToday = k === today;
@@ -528,7 +538,7 @@ function PlanLine({ es, tx, r, today, weekKeys, toggleDay, setNeed, setText, unp
     const ui = STATUS_UI[st];
     const outside = pick.days.filter(d => !weekKeys.includes(d));
     const needOpts = useMemo(() => {
-        const opts = Array.from({ length: 21 }, (_, i) => addDays(today, i));
+        const opts = openDaysFrom(today, 18);
         if (pick.need && !opts.includes(pick.need)) opts.unshift(pick.need);
         return opts;
     }, [today, pick.need]);
@@ -558,7 +568,7 @@ function PlanLine({ es, tx, r, today, weekKeys, toggleDay, setNeed, setText, unp
 
             <div className="mt-2">
                 <div className="text-[10.5px] font-bold text-dd-text-2 mb-1">{tx('Prep day(s)', 'Día(s) de prep')}</div>
-                <div className="grid grid-cols-7 gap-1">
+                <div className="grid grid-cols-6 gap-1">
                     {weekKeys.map(k => {
                         const on = pick.days.includes(k);
                         const done = !!pick.done[k];
@@ -637,18 +647,31 @@ function ItemFields({ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, 
     );
 }
 
-function AddItemModal({ es, tx, initial, onClose, onAdd }) {
+function AddItemModal({ es, tx, today, initial, onClose, onAdd }) {
     const [en, setEn] = useState(initial.en || '');
+    const [need, setNeedDay] = useState(null);
+    const days = useMemo(() => openDaysFrom(today, 6), [today]);
     const [esName, setEsName] = useState('');
     const [unit, setUnit] = useState('');
     const [sec, setSec] = useState(initial.sec || 'other');
     return (
         <Sheet title={initial.alsoPick ? tx('Add item to prep', 'Agregar para preparar') : tx('Add a prep item', 'Agregar prep')} onClose={onClose}>
             <ItemFields {...{ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, setSec }} />
+            <div className="mt-3">
+                <div className="text-xs font-bold text-dd-text-2 mb-1">{tx('Need it by? (optional — marks it to prep)', '¿Para cuándo? (opcional — lo marca)')}</div>
+                <div className="flex flex-wrap gap-1">
+                    {days.map(k => (
+                        <button key={k} type="button" onClick={() => setNeedDay(need === k ? null : k)} aria-pressed={need === k}
+                            className={`px-2.5 py-1.5 rounded-full text-[12px] font-bold border ${need === k ? 'bg-amber-500 text-white border-amber-600' : 'bg-white text-amber-900 border-amber-200'}`}>
+                            {k === today ? tx('Today', 'Hoy') : k === addDays(today, 1) ? tx('Tmrw', 'Mañana') : `${weekdayShort(k, es)} ${monthDay(k)}`}
+                        </button>
+                    ))}
+                </div>
+            </div>
             <div className="text-[11px] text-dd-text-2 mt-2">{tx('It stays on the list for next time.', 'Se queda en la lista para la próxima.')}</div>
             <div className="flex justify-end gap-2 mt-4">
                 <button type="button" onClick={onClose} className="text-sm font-bold px-3 py-2 rounded-lg bg-dd-bg text-dd-text-2">{tx('Cancel', 'Cancelar')}</button>
-                <button type="button" disabled={!en.trim()} onClick={() => onAdd({ en, es: esName, unit, sec })}
+                <button type="button" disabled={!en.trim()} onClick={() => onAdd({ en, es: esName, unit, sec, need })}
                     className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white disabled:opacity-40">{tx('Add', 'Agregar')}</button>
             </div>
         </Sheet>

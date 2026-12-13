@@ -37,7 +37,7 @@ describe('dates (Chicago calendar days)', () => {
         expect(weekStart('2026-12-12')).toBe('2026-12-07'); // Sat
         expect(weekStart('2026-12-13')).toBe('2026-12-07'); // Sun
         expect(weekStart('2026-12-14')).toBe('2026-12-14'); // Mon
-        expect(weekDays('2026-12-07')).toEqual(['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13']);
+        expect(weekDays('2026-12-07')).toEqual(['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12']); // Mon–Sat, closed Sun
     });
     it('labels', () => {
         expect(dayLabel('2026-12-18', false)).toBe('Fri 12/18');
@@ -82,6 +82,10 @@ describe('planning', () => {
         expect(suggestPrepDay('2026-12-13', today)).toBe('2026-12-12');
         expect(suggestPrepDay('2026-12-12', today)).toBe('2026-12-12');
         expect(suggestPrepDay('2026-12-01', today)).toBe('2026-12-12');
+        // Needed Monday 12/14 → day before is Sunday (closed) → Saturday 12/12
+        expect(suggestPrepDay('2026-12-14', today)).toBe('2026-12-12');
+        // Asked on a Sunday for Monday → Monday itself (Saturday is past, Sunday closed)
+        expect(suggestPrepDay('2026-12-14', '2026-12-13')).toBe('2026-12-14');
     });
     it('sorts needs-attention first, then soonest', () => {
         const row = (en, p) => ({ id: en, item: { en }, pick: pick(p) });
@@ -138,5 +142,18 @@ describe('stable on-screen order', () => {
         a[2].pick.days = ['2026-12-01']; // now "overdue"
         expect(stableSortPicked(a).map(r => r.id)).toEqual(before);
         expect(before).toEqual(['Rolls', 'Rangoons', 'Mayo']);
+    });
+});
+
+describe('closed Sundays', () => {
+    it('plan week, open days', async () => {
+        const { planWeekStart, openDaysFrom } = await import('./prepPlan');
+        expect(planWeekStart('2026-12-12')).toBe('2026-12-07'); // Sat → this week
+        expect(planWeekStart('2026-12-13')).toBe('2026-12-14'); // Sun → next week
+        expect(openDaysFrom('2026-12-12', 3)).toEqual(['2026-12-12', '2026-12-14', '2026-12-15']);
+    });
+    it('Front of House section shows even when empty (not while searching)', () => {
+        expect(groupBySection([], { showEmpty: true }).map(g => g.section.key)).toEqual(['foh']);
+        expect(groupBySection([])).toEqual([]);
     });
 });

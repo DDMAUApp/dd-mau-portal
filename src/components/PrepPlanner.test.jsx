@@ -46,7 +46,8 @@ vi.mock('../toast', () => ({ toast: vi.fn() }));
 vi.mock('../capacitor-bridge', () => ({ printViaNative: vi.fn(), pushBackHandler: () => () => {} }));
 
 import PrepPlanner from './PrepPlanner';
-import { slugId, chiDayKey } from '../data/prepPlan';
+import { slugId, chiDayKey, openDaysFrom } from '../data/prepPlan';
+const firstOpen = () => openDaysFrom(chiDayKey(), 1)[0];   // today, or Monday on a (closed) Sunday
 
 const PATH = 'ops/prepPlan_webster';
 const staffList = [{ id: 40, name: 'Andrew Shih', role: 'Owner' }, { id: 7, name: 'Cook One', role: 'Line Cook' }];
@@ -84,9 +85,9 @@ describe('PrepPlanner', () => {
         expect(screen.getByText(/✓ Cook One · /)).toBeTruthy();
 
         // need-by chip → only picks.<id>.need changes
-        await act(async () => { fireEvent.click(screen.getByText('Today')); });
+        await act(async () => { fireEvent.click(screen.getAllByLabelText(/^Need by /)[0]); });
         expect(h.updates.at(-1)[0]).toBe(`picks.${ROLLS}.need`);
-        expect(h.docs[PATH].picks[ROLLS].need).toBe(chiDayKey());
+        expect(h.docs[PATH].picks[ROLLS].need).toBe(firstOpen());
 
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); });
         expect(h.docs[PATH].picks[ROLLS]).toBeUndefined();
@@ -97,29 +98,31 @@ describe('PrepPlanner', () => {
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); fireEvent.click(rowBtn('Crab Rangoons')); });
         // Someone else (another device) sets a note on rolls directly.
         h.docs[PATH].picks[ROLLS].note = 'from iPad';
-        await act(async () => { fireEvent.click(screen.getAllByText('Today')[1]); }); // need-by on rangoons
+        await act(async () => { fireEvent.click(screen.getAllByLabelText(/^Need by /)[7]); }); // first chip on rangoons (7 per row)
         expect(h.docs[PATH].picks[ROLLS].note).toBe('from iPad');
-        expect(h.docs[PATH].picks[slugId('Crab Rangoons')].need).toBe(chiDayKey());
+        expect(h.docs[PATH].picks[slugId('Crab Rangoons')].need).toBe(firstOpen());
     });
 
     it('To prep: day bubbles + calendar done, each as its own field', async () => {
         await mount();
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); });
         await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
-        const today = chiDayKey();
         const line = screen.getByText('Fried Shrimp Rolls').closest('div.rounded-xl');
         expect(within(line).getByText('No prep day yet')).toBeTruthy();
         const bubbles = within(line).getAllByRole('button', { pressed: false }).filter(b => /\d+\/\d+/.test(b.getAttribute('aria-label') || ''));
-        expect(bubbles).toHaveLength(7);
-        const todayBubble = bubbles.find(b => b.className.includes('ring-amber-300'));
-        await act(async () => { fireEvent.click(todayBubble); });
-        expect(h.updates.at(-1)[0]).toBe(`picks.${ROLLS}.days.${today}`);
-        expect(h.docs[PATH].picks[ROLLS].days[today]).toBe(true);
+        expect(bubbles).toHaveLength(6); // Mon–Sat, closed Sunday
+        expect(bubbles.map(b => b.getAttribute('aria-label').slice(0, 3))).toEqual(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+        await act(async () => { fireEvent.click(bubbles[5]); });   // Saturday is never in the past for the shown week
+        const field = h.updates.at(-1)[0];
+        expect(field.startsWith(`picks.${ROLLS}.days.`)).toBe(true);
+        const day = field.split('.').pop();
+        expect(new Date(day + 'T12:00:00Z').getUTCDay()).toBe(6);
+        expect(h.docs[PATH].picks[ROLLS].days[day]).toBe(true);
 
         // Calendar chip → done stamp
         const chip = screen.getAllByRole('button', { name: /☐ Fried Shrimp Rolls/ })[0];
         await act(async () => { fireEvent.click(chip); });
-        expect(h.docs[PATH].picks[ROLLS].done[today]).toMatchObject({ by: 'Cook One' });
+        expect(h.docs[PATH].picks[ROLLS].done[day]).toMatchObject({ by: 'Cook One' });
         expect(screen.getAllByText('Made ✓').length).toBe(1);
 
         // Clear made
@@ -138,10 +141,8 @@ describe('PrepPlanner', () => {
         expect(h.docs[PATH].picks[id]).toMatchObject({ by: 'Cook One' });
     });
 
-    it('Edit list is shift-lead+ only; edits write single fields', async () => {
+    it('anyone on Operations can edit the list; edits write single fields', async () => {
         await mount();
-        expect(screen.queryByText(/Edit list/)).toBeNull();
-        await mount({ staffName: 'Andrew Shih' });
         await act(async () => { fireEvent.click(screen.getAllByText(/Edit list/)[0]); });
         const edits = screen.getAllByLabelText('Edit');
         await act(async () => { fireEvent.click(edits[0]); });
@@ -156,5 +157,24 @@ describe('PrepPlanner', () => {
         await mount({ storeLocation: 'both' });
         expect(h.docs['ops/prepPlan_webster']).toBeTruthy();
         expect(h.docs['ops/prepPlan_both']).toBeUndefined();
+    });
+});
+
+describe('Front of House', () => {
+    it('FOH staff add a sauce with a need-by day in one step; it lands in Front of House, marked', async () => {
+        const list = [...staffList, { id: 9, name: 'Server One', role: 'Server', scheduleSide: 'foh' }];
+        render(<PrepPlanner language="en" staffName="Server One" storeLocation="webster" staffList={list} />);
+        await act(async () => { await new Promise(res => setTimeout(res, 5)); });
+        expect(screen.getByText(/Front of house: add your sauces/)).toBeTruthy();
+        fireEvent.change(screen.getByLabelText('Search prep'), { target: { value: 'Peanut sauce cups' } });
+        await act(async () => { fireEvent.click(screen.getByText(/Add "Peanut sauce cups"/)); });
+        const dialog = screen.getByRole('dialog');
+        const chip = within(dialog).getAllByRole('button', { pressed: false }).find(b => /Tmrw|\w{3} \d+\/\d+/.test(b.textContent));
+        await act(async () => { fireEvent.click(chip); });
+        await act(async () => { fireEvent.click(within(dialog).getByText('Add', { selector: 'button' })); });
+        const [id, it] = Object.entries(h.docs[PATH].items).find(([, v]) => v.en === 'Peanut sauce cups');
+        expect(it.sec).toBe('foh');
+        expect(h.docs[PATH].picks[id].need).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(new Date(h.docs[PATH].picks[id].need + 'T12:00:00Z').getUTCDay()).not.toBe(0);
     });
 });
