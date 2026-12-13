@@ -101,6 +101,10 @@ const PrepList           = lazy(() => import('./PrepList'));
 // PrepList kept imported for easy one-line revert; its ops/prepList_ data is
 // untouched.
 const PrepBoard          = lazy(() => import('./PrepBoard'));
+// 2026-12-12 — Prep tab now renders PrepPlanner (whole list → To prep → week
+// calendar, live team editing). PrepBoard + its ops/prepBoard_* docs stay
+// intact: swap the component below back to revert.
+const PrepPlanner        = lazy(() => import('./PrepPlanner'));
 const SauceLog           = lazy(() => import('./SauceLog'));
 // SauceLogBohBanner stays eager — it's small (128 lines) and renders
 // inline as a banner above the Tasks list, not behind a sub-tab.
@@ -11782,7 +11786,7 @@ ${taskHtml || `<p style="text-align:center;color:#9ca3af;padding:40px">${esP ? '
 
                     {deferredActiveTab === "prep" && (
                         <Suspense fallback={<div className="h-32 bg-white rounded-xl border border-dd-line animate-pulse" />}>
-                            <PrepBoard
+                            <PrepPlanner
                                 language={language}
                                 staffName={staffName}
                                 storeLocation={storeLocation}

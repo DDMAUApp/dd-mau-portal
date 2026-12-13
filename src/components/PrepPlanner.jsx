@@ -1,0 +1,682 @@
+// PrepPlanner.jsx — Operations → Prep (Andrew 2026-12-12). Replaces the
+// 2-column PrepBoard on the tab; PrepBoard.jsx + its ops/prepBoard_* docs are
+// left untouched so it's a one-line revert in Operations.jsx.
+//
+//   All prep  — every prep item, always visible, grouped by where it lives
+//               (Freezer, Walk-in…). Walk the list like inventory; tap what's
+//               getting low → it highlights with your name + time. Quick
+//               "need by" chips on a highlighted row.
+//   To prep   — only the highlighted items. Each line: need-by, amount, note
+//               and Mon–Sun bubbles for the day(s) it gets prepped. A weekly
+//               calendar sits at the bottom; tap an item there when it's made.
+//   Print     — whole list · to-prep list · week calendar (stamped with the
+//               store, date/time and who printed it).
+//
+// Saves live, field-by-field (see src/data/prepPlan.js), so the whole team can
+// work the same list at once — like the inventory count.
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { db } from '../firebase';
+import { doc, onSnapshot, updateDoc, runTransaction, serverTimestamp, deleteField, FieldPath } from 'firebase/firestore';
+import { watchdogWrite, watchdogTransaction } from '../data/firestoreRevive';
+import { isAdmin, isShiftLeadOrAbove, LOCATION_LABELS } from '../data/staff';
+import { toast } from '../toast';
+import { printViaNative } from '../capacitor-bridge';
+import ModalPortal from './ModalPortal';
+import {
+    PREP_SECTIONS, SEED_VERSION, buildSeedItems, newItemId, sectionOf,
+    chiDayKey, addDays, weekDays, weekdayShort, monthDay, dayLabel, relDayLabel, weekRangeLabel,
+    stampLine, normalizeItems, normalizePicks, groupBySection, matchesSearch,
+    pickStatus, suggestPrepDay, stableSortPicked, buildWeekCalendar,
+    buildFullListHtml, buildPickedHtml, buildCalendarHtml,
+} from '../data/prepPlan';
+
+const SEED_ITEMS = buildSeedItems();
+const FP = (...parts) => new FieldPath(...parts);
+
+function useToday() {
+    const [today, setToday] = useState(() => chiDayKey());
+    useEffect(() => {
+        const t = setInterval(() => setToday(chiDayKey()), 60 * 1000);
+        return () => clearInterval(t);
+    }, []);
+    return today;
+}
+
+export default function PrepPlanner({ language, staffName, storeLocation, staffList }) {
+    const es = language === 'es';
+    const tx = (en, esT) => (es ? esT : en);
+    const loc = storeLocation === 'both' ? 'webster' : (storeLocation || '');
+    const storeLabel = LOCATION_LABELS?.[loc] || loc;
+    const today = useToday();
+
+    const me = (staffList || []).find(s => s.name === staffName);
+    // Everyone can pick, plan and add; renaming / deleting list items is for
+    // shift leads and up (same bar as other shared-list edits).
+    const canEdit = isAdmin(staffName, staffList) || (!!me && isShiftLeadOrAbove(me));
+
+    const ref = useMemo(() => (loc ? doc(db, 'ops', `prepPlan_${loc}`) : null), [loc]);
+    const [rawItems, setRawItems] = useState(SEED_ITEMS);
+    const [rawPicks, setRawPicks] = useState({});
+    const [loaded, setLoaded] = useState(false);
+    const seededRef = useRef(new Set());
+
+    // ── Live sync + one-time seed ───────────────────────────────────
+    useEffect(() => {
+        if (!ref) return undefined;
+        setRawItems(SEED_ITEMS); setRawPicks({}); setLoaded(false);
+        const unsub = onSnapshot(ref, (snap) => {
+            if (snap.exists()) {
+                const d = snap.data() || {};
+                setRawItems(d.items && typeof d.items === 'object' ? d.items : {});
+                setRawPicks(d.picks && typeof d.picks === 'object' ? d.picks : {});
+                setLoaded(true);
+                return;
+            }
+            setLoaded(true);
+            if (seededRef.current.has(ref.path)) return;
+            seededRef.current.add(ref.path);
+            watchdogTransaction(runTransaction(db, async (t) => {
+                const s = await t.get(ref);
+                if (s.exists()) return; // someone else seeded first
+                t.set(ref, { items: SEED_ITEMS, picks: {}, seedVersion: SEED_VERSION, location: loc, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), updatedBy: staffName || 'system' });
+            }), undefined, { label: 'prepPlan:seed' }).catch(e => console.warn('[prepPlan] seed failed:', e?.message));
+        }, (err) => console.warn('[prepPlan] snapshot error:', err?.message));
+        return () => unsub();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ref]);
+
+    const items = useMemo(() => normalizeItems(rawItems), [rawItems]);
+    const picks = useMemo(() => normalizePicks(rawPicks), [rawPicks]);
+    const itemById = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
+    const pickedRows = useMemo(
+        () => Object.entries(picks).filter(([id]) => itemById.has(id)).map(([id, pick]) => ({ id, item: itemById.get(id), pick })),
+        [picks, itemById]
+    );
+
+    // ── Writes — field-level, so teammates never overwrite each other ──
+    const write = useCallback((label, ...pairs) => {
+        if (!ref || pairs.length < 2) return Promise.resolve();
+        const p = updateDoc(ref, ...pairs, 'updatedAt', serverTimestamp(), 'updatedBy', staffName || '');
+        return watchdogWrite(p, undefined, { label: 'prepPlan:' + label }).catch((e) => {
+            console.warn('[prepPlan] write failed:', label, e?.message);
+            toast(tx('Could not save — check the connection and try again', 'No se pudo guardar — revisa la conexión'), { kind: 'error' });
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ref, staffName, es]);
+
+    const nowISO = () => new Date().toISOString();
+    const pickItem = (id, extra = {}) => write('pick', FP('picks', id), { by: staffName || '', atISO: nowISO(), need: null, qty: '', note: '', days: {}, done: {}, ...extra });
+    const unpickItem = (id) => {
+        const prev = rawPicks[id];
+        const it = itemById.get(id);
+        write('unpick', FP('picks', id), deleteField());
+        if (prev) {
+            toast(`${tx('Removed', 'Quitado')}: ${it ? (es ? it.es : it.en) : ''}`, {
+                actionLabel: tx('Undo', 'Deshacer'),
+                onAction: () => write('undo-unpick', FP('picks', id), prev),
+                duration: 5000,
+            });
+        }
+    };
+    const togglePick = (id) => (picks[id] ? unpickItem(id) : pickItem(id));
+    const setNeed = (id, key) => write('need', FP('picks', id, 'need'), key || null);
+    const toggleDay = (id, key) => {
+        const p = picks[id]; if (!p) return;
+        if (p.days.includes(key)) write('day-off', FP('picks', id, 'days', key), deleteField(), FP('picks', id, 'done', key), deleteField());
+        else write('day-on', FP('picks', id, 'days', key), true);
+    };
+    const toggleDone = (id, key) => {
+        const p = picks[id]; if (!p) return;
+        if (p.done[key]) write('undone', FP('picks', id, 'done', key), deleteField());
+        else write('done', FP('picks', id, 'done', key), { by: staffName || '', atISO: nowISO() }, FP('picks', id, 'days', key), true);
+    };
+    const setText = (id, field, value) => {
+        const p = picks[id]; if (!p) return;
+        const v = String(value || '').slice(0, 200);
+        if ((p[field] || '') === v) return;
+        write(field, FP('picks', id, field), v);
+    };
+    const addItem = ({ en, es: esName, sec, unit }, alsoPick) => {
+        const name = String(en || '').trim();
+        if (!name) return null;
+        const dupe = items.find(i => i.en.toLowerCase() === name.toLowerCase());
+        if (dupe) {
+            toast(tx(`"${dupe.en}" is already on the list`, `"${dupe.es}" ya está en la lista`));
+            if (alsoPick && !picks[dupe.id]) pickItem(dupe.id);
+            return dupe.id;
+        }
+        const id = newItemId();
+        const order = Math.max(-1, ...items.filter(i => i.sec === sec).map(i => i.order)) + 1;
+        const item = { en: name, es: String(esName || '').trim() || name, sec: sec || 'other', unit: String(unit || '').trim(), order, by: staffName || '', atISO: nowISO() };
+        const pairs = [FP('items', id), item];
+        if (alsoPick) pairs.push(FP('picks', id), { by: staffName || '', atISO: nowISO(), need: null, qty: '', note: '', days: {}, done: {} });
+        write('add-item', ...pairs);
+        toast(tx(`Added "${name}"`, `Agregado "${item.es}"`));
+        return id;
+    };
+    const saveItem = (id, patch) => {
+        const pairs = [];
+        for (const k of ['en', 'es', 'unit', 'sec']) if (patch[k] != null) pairs.push(FP('items', id, k), String(patch[k]).trim());
+        if (pairs.length) write('edit-item', ...pairs);
+    };
+    const deleteItem = (id) => write('delete-item', FP('items', id), deleteField(), FP('picks', id), deleteField());
+
+    // ── View state ──────────────────────────────────────────────────
+    const VIEW_KEY = 'ddmau:prepPlanner:view';
+    const [view, setView] = useState(() => { try { return localStorage.getItem(VIEW_KEY) === 'plan' ? 'plan' : 'list'; } catch { return 'list'; } });
+    useEffect(() => { try { localStorage.setItem(VIEW_KEY, view); } catch { /* ignore */ } }, [view]);
+    const [search, setSearch] = useState('');
+    const [folded, setFolded] = useState({});
+    const [editMode, setEditMode] = useState(false);
+    const [editing, setEditing] = useState(null);       // item being edited
+    const [adding, setAdding] = useState(null);         // { sec, en, alsoPick }
+    const [printOpen, setPrintOpen] = useState(false);
+    // The plan window = 7 days starting TODAY (not Mon–Sun): on a Saturday a
+    // calendar week is nearly over, and you only ever plan forward. ‹ › page
+    // by 7; past midnight the window follows today if it was on today.
+    const [weekKey, setWeekKey] = useState(() => chiDayKey());
+    useEffect(() => { setWeekKey(k => (k === addDays(today, -1) ? today : k)); }, [today]);
+    const weekKeys = useMemo(() => weekDays(weekKey), [weekKey]);
+
+    const filtered = useMemo(() => items.filter(i => matchesSearch(i, search)), [items, search]);
+    const groups = useMemo(() => groupBySection(filtered), [filtered]);
+
+    // ── Print ───────────────────────────────────────────────────────
+    const doPrint = (html, name) => {
+        setPrintOpen(false);
+        if (window?.Capacitor?.isNativePlatform?.()) { printViaNative(html, name); return; }
+        const w = window.open('', '_blank');
+        if (!w) { toast(tx('Please allow pop-ups to print.', 'Permita ventanas emergentes para imprimir.')); return; }
+        w.document.write(html); w.document.close();
+        setTimeout(() => { try { w.focus(); w.print(); } catch { /* ignore */ } }, 300);
+    };
+    const printArgs = { es, storeLabel, staffName, today };
+    const printFull = () => doPrint(buildFullListHtml({ items, picks, ...printArgs }), 'DD Mau Prep List');
+    const printPicked = () => {
+        if (!pickedRows.length) { toast(tx('Nothing picked to prep yet.', 'No hay nada marcado.')); return; }
+        doPrint(buildPickedHtml({ rows: pickedRows, ...printArgs }), 'DD Mau To Prep');
+    };
+    const printWeek = () => doPrint(buildCalendarHtml({ rows: pickedRows, weekKeys, ...printArgs }), 'DD Mau Prep Week');
+
+    if (!loc) return <div className="text-sm text-dd-text-2 p-4">{tx('Pick a store first.', 'Elige una tienda primero.')}</div>;
+
+    const nPicked = pickedRows.length;
+
+    return (
+        <div className="pb-2">
+            {/* Header — view switch + print */}
+            <div className="flex items-center gap-2 mb-2 flex-wrap">
+                <div className="inline-flex rounded-xl border border-dd-line overflow-hidden text-[13px] font-black" role="tablist">
+                    <button type="button" role="tab" aria-selected={view === 'list'} onClick={() => setView('list')}
+                        className={`px-3 py-2 ${view === 'list' ? 'bg-dd-green text-white' : 'bg-white text-dd-text-2'}`}>
+                        📋 {tx('All prep', 'Todo')} <span className="opacity-80 font-bold tabular-nums">{items.length}</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected={view === 'plan'} onClick={() => setView('plan')}
+                        className={`px-3 py-2 border-l border-dd-line ${view === 'plan' ? 'bg-dd-green text-white' : 'bg-white text-dd-text-2'}`}>
+                        ✅ {tx('To prep', 'Por hacer')} <span className={`ml-0.5 px-1.5 rounded-full tabular-nums ${nPicked ? (view === 'plan' ? 'bg-white/25' : 'bg-amber-200 text-amber-900') : ''}`}>{nPicked}</span>
+                    </button>
+                </div>
+                <div className="flex-1" />
+                <div className="relative">
+                    <button type="button" onClick={() => setPrintOpen(o => !o)} className="glass-button-apple !px-3 !py-2 !text-xs" aria-haspopup="menu" aria-expanded={printOpen}>
+                        🖨 {tx('Print', 'Imprimir')} ▾
+                    </button>
+                    {printOpen && (
+                        <>
+                            <div className="fixed inset-0 z-30" onClick={() => setPrintOpen(false)} />
+                            <div role="menu" className="absolute right-0 mt-1 z-40 w-56 rounded-xl bg-white shadow-xl ring-1 ring-black/10 p-1">
+                                <button role="menuitem" type="button" onClick={printFull} className="w-full text-left px-3 py-2 rounded-lg hover:bg-dd-bg text-sm font-semibold">📋 {tx('Whole prep list', 'Toda la lista')}</button>
+                                <button role="menuitem" type="button" onClick={printPicked} className="w-full text-left px-3 py-2 rounded-lg hover:bg-dd-bg text-sm font-semibold">✅ {tx('To-prep list', 'Lista por hacer')} ({nPicked})</button>
+                                <button role="menuitem" type="button" onClick={printWeek} className="w-full text-left px-3 py-2 rounded-lg hover:bg-dd-bg text-sm font-semibold">📅 {tx('Week calendar', 'Calendario')} · {weekRangeLabel(weekKey, es)}</button>
+                            </div>
+                        </>
+                    )}
+                </div>
+            </div>
+
+            {!loaded && <div className="text-[11px] text-dd-text-2 mb-2">{tx('Loading…', 'Cargando…')}</div>}
+
+            {view === 'list' ? (
+                <ListView {...{ es, tx, groups, picks, today, folded, setFolded, search, setSearch, editMode, setEditMode, canEdit,
+                    togglePick, setNeed, setEditing, setAdding, nPicked, goPlan: () => setView('plan') }} />
+            ) : (
+                <PlanView {...{ es, tx, rows: pickedRows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText,
+                    unpickItem, write, setAdding, goList: () => setView('list') }} />
+            )}
+
+            {adding && (
+                <AddItemModal es={es} tx={tx} initial={adding} onClose={() => setAdding(null)}
+                    onAdd={(data) => { addItem(data, adding.alsoPick); setAdding(null); }} />
+            )}
+            {editing && (
+                <EditItemModal es={es} tx={tx} item={itemById.get(editing)} onClose={() => setEditing(null)}
+                    onSave={(patch) => { saveItem(editing, patch); setEditing(null); }}
+                    onDelete={() => { deleteItem(editing); setEditing(null); }} />
+            )}
+        </div>
+    );
+}
+
+// ── All prep — the walk-the-store list ───────────────────────────────
+function ListView({ es, tx, groups, picks, today, folded, setFolded, search, setSearch, editMode, setEditMode, canEdit,
+    togglePick, setNeed, setEditing, setAdding, nPicked, goPlan }) {
+    const searching = !!search.trim();
+    const jump = (key) => {
+        setFolded(f => ({ ...f, [key]: false }));
+        const go = () => {
+            const el = document.querySelector(`[data-prep-sec="${key}"]`);
+            if (!el) return;
+            const header = document.querySelector('.ddmau-app-header');
+            const bar = document.querySelector('.ddmau-prep-jumpbar');
+            const off = (header ? header.getBoundingClientRect().height : 56) + (bar ? bar.getBoundingClientRect().height : 0) + 6;
+            window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - off), behavior: 'auto' });
+        };
+        go(); setTimeout(go, 120);
+    };
+    const total = groups.reduce((a, g) => a + g.items.length, 0);
+    return (
+        <div className="space-y-2">
+            <div className="flex items-center gap-2 flex-wrap text-[11px] text-dd-text-2 font-semibold">
+                <span className="flex-1 min-w-[180px]">{tx('Walk the list — tap anything getting low. It highlights with your name and the time.', 'Recorre la lista — toca lo que se está acabando. Se marca con tu nombre y la hora.')}</span>
+                {canEdit && (
+                    <button type="button" onClick={() => setEditMode(m => !m)}
+                        className={`text-[12px] font-bold px-3 py-1.5 rounded-lg border ${editMode ? 'bg-dd-green text-white border-dd-green' : 'bg-white border-dd-line text-dd-text'}`}>
+                        {editMode ? `✓ ${tx('Done editing', 'Listo')}` : `✎ ${tx('Edit list', 'Editar lista')}`}
+                    </button>
+                )}
+            </div>
+
+            {!searching && groups.length > 1 && (
+                <div className="ddmau-inv-jumpbar ddmau-prep-jumpbar sticky z-10 -mx-1 px-1 pt-1.5 pb-2 bg-dd-bg/95 backdrop-blur-sm rounded-b-xl">
+                    <div className="flex flex-wrap gap-1">
+                        {groups.map(g => {
+                            const n = g.items.filter(i => picks[i.id]).length;
+                            return (
+                                <button key={g.section.key} type="button" onClick={() => jump(g.section.key)}
+                                    className={`px-2.5 py-[3px] rounded-full text-[11.5px] font-bold border-2 whitespace-nowrap active:scale-95 ${n ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-white text-mint-800 border-mint-200'}`}>
+                                    {g.section.icon} {g.section.short[es ? 1 : 0]}
+                                    <span className="ml-1 font-semibold tabular-nums text-dd-text-2">{n ? `${n}/${g.items.length}` : g.items.length}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
+            {groups.map(g => {
+                const key = g.section.key;
+                const isFolded = !searching && folded[key];
+                const n = g.items.filter(i => picks[i.id]).length;
+                return (
+                    <section key={key} data-prep-sec={key} className="rounded-xl border border-dd-line bg-dd-surface overflow-hidden">
+                        <button type="button" onClick={() => setFolded(f => ({ ...f, [key]: !f[key] }))}
+                            className="w-full flex items-center gap-2 px-3 py-2 bg-dd-bg/50 border-b border-dd-line text-left">
+                            <span className="text-base">{g.section.icon}</span>
+                            <span className="font-black text-[14px] text-dd-text flex-1">{es ? g.section.es : g.section.en}</span>
+                            {n > 0 && <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-200 text-amber-900">{n} {tx('to prep', 'por hacer')}</span>}
+                            <span className="text-[11px] font-bold text-dd-text-2 tabular-nums">{g.items.length}</span>
+                            <span className="text-dd-text-2 text-xs">{isFolded ? '▸' : '▾'}</span>
+                        </button>
+                        {!isFolded && (
+                            <div className="divide-y divide-dd-line/60">
+                                {g.items.map(it => (
+                                    <PrepRow key={it.id} {...{ es, tx, it, pick: picks[it.id], today, editMode, togglePick, setNeed, setEditing }} />
+                                ))}
+                                <button type="button" onClick={() => setAdding({ sec: key, en: '', alsoPick: false })}
+                                    className="w-full text-left px-3 py-2 text-[12px] font-bold text-dd-green hover:bg-dd-bg/50">
+                                    ＋ {tx('Add a prep item here', 'Agregar prep aquí')}
+                                </button>
+                            </div>
+                        )}
+                    </section>
+                );
+            })}
+
+            {searching && total === 0 && (
+                <div className="rounded-xl border border-dashed border-dd-line bg-white p-4 text-center">
+                    <div className="text-sm text-dd-text-2 mb-2">{tx('Not on the list.', 'No está en la lista.')}</div>
+                    <button type="button" onClick={() => setAdding({ sec: 'other', en: search.trim(), alsoPick: true })}
+                        className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white">＋ {tx(`Add "${search.trim()}" and mark it to prep`, `Agregar "${search.trim()}" y marcar`)}</button>
+                </div>
+            )}
+
+            {/* Floating search dock (same spot as inventory's) */}
+            <div className="ddmau-inv-searchdock sticky z-20">
+                <div className="rounded-2xl bg-white/85 backdrop-blur-xl ring-1 ring-black/10 shadow-[0_10px_30px_-12px_rgba(0,0,0,0.45)] p-1.5 flex items-center gap-2">
+                    <div className="relative flex-1 min-w-0">
+                        <input type="text" value={search} onChange={e => setSearch(e.target.value)} aria-label={tx('Search prep', 'Buscar prep')}
+                            placeholder={`🔍 ${tx('Search prep…', 'Buscar prep…')}`}
+                            className={`w-full px-4 py-2.5 border-2 border-gray-200 rounded-xl text-base sm:text-sm focus:outline-none focus:border-mint-700 bg-white ${search ? 'pr-12' : ''}`} />
+                        {search && (
+                            <button type="button" aria-label={tx('Clear search', 'Borrar')} onClick={() => setSearch('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-full bg-gray-200 text-gray-600 font-bold">✕</button>
+                        )}
+                    </div>
+                    {nPicked > 0 && (
+                        <button type="button" onClick={goPlan} className="shrink-0 px-3 py-2.5 rounded-xl bg-amber-400 text-amber-950 font-black text-sm">
+                            ✅ {nPicked} →
+                        </button>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function PrepRow({ es, tx, it, pick, today, editMode, togglePick, setNeed, setEditing }) {
+    const on = !!pick;
+    const name = es ? it.es : it.en;
+    const quick = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(today, i)), [today]);
+    return (
+        <div className={`transition-colors ${on ? 'bg-amber-50' : 'bg-white'}`}>
+            <div className="flex items-stretch">
+                <button type="button" onClick={() => togglePick(it.id)} aria-pressed={on}
+                    className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 text-left active:bg-amber-100">
+                    <span className={`w-6 h-6 rounded-md border-2 flex items-center justify-center text-sm font-black shrink-0 ${on ? 'bg-amber-400 border-amber-500 text-amber-950' : 'border-gray-300 text-transparent'}`}>✓</span>
+                    <span className="flex-1 min-w-0">
+                        <span className={`block text-[14px] leading-tight break-words ${on ? 'font-black text-amber-950' : 'font-semibold text-dd-text'}`}>{name}</span>
+                        {on && <span className="block text-[11px] text-amber-800 mt-0.5">✓ {stampLine(pick.by, pick.atISO)}{pick.days.length ? ` · ${tx('prep', 'prep')} ${pick.days.map(d => relDayLabel(d, today, es)).join(', ')}` : ''}</span>}
+                    </span>
+                    {it.unit && <span className="text-[11px] text-dd-text-2 shrink-0">{it.unit}</span>}
+                </button>
+                {editMode && (
+                    <button type="button" aria-label={tx('Edit', 'Editar')} onClick={() => setEditing(it.id)}
+                        className="px-3 text-sm text-dd-text-2 border-l border-dd-line/60 hover:bg-dd-bg">✎</button>
+                )}
+            </div>
+            {on && (
+                <div className="flex items-center gap-1 px-3 pb-2 pl-12 overflow-x-auto no-scrollbar">
+                    <span className="text-[11px] font-bold text-amber-900 shrink-0 mr-0.5">{tx('Need by', 'Para')}:</span>
+                    {quick.map(k => (
+                        <button key={k} type="button" onClick={() => setNeed(it.id, pick.need === k ? null : k)}
+                            className={`shrink-0 px-2 py-1 rounded-full text-[11px] font-bold border ${pick.need === k ? 'bg-amber-500 text-white border-amber-600' : 'bg-white text-amber-900 border-amber-200'}`}>
+                            {k === today ? tx('Today', 'Hoy') : k === addDays(today, 1) ? tx('Tmrw', 'Mañana') : weekdayShort(k, es)}
+                        </button>
+                    ))}
+                    {pick.need && !quick.includes(pick.need) && (
+                        <span className="shrink-0 px-2 py-1 rounded-full text-[11px] font-bold bg-amber-500 text-white">{dayLabel(pick.need, es)}</span>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
+// ── To prep — plan each line + week calendar ─────────────────────────
+const STATUS_UI = {
+    none: { en: 'No prep day yet', es: 'Sin día de prep', cls: 'bg-amber-100 text-amber-900' },
+    late: { en: 'Prep day is after it’s needed', es: 'El día de prep es después de cuando se necesita', cls: 'bg-red-100 text-red-800' },
+    overdue: { en: 'Missed a prep day', es: 'Se pasó un día de prep', cls: 'bg-red-100 text-red-800' },
+    done: { en: 'Made ✓', es: 'Hecho ✓', cls: 'bg-green-100 text-green-800' },
+};
+
+function PlanView({ es, tx, rows, today, weekKey, setWeekKey, weekKeys, toggleDay, toggleDone, setNeed, setText, unpickItem, write, setAdding, goList }) {
+    const sorted = useMemo(() => stableSortPicked(rows), [rows]);
+    const attention = useMemo(() => {
+        const c = { none: 0, late: 0, overdue: 0 };
+        for (const r of rows) { const st = pickStatus(r.pick, today); if (st in c) c[st] += 1; }
+        return c;
+    }, [rows, today]);
+    const cal = useMemo(() => buildWeekCalendar(rows, weekKeys), [rows, weekKeys]);
+    const fillable = rows.filter(r => r.pick.need && !r.pick.days.length);
+    const finished = rows.filter(r => pickStatus(r.pick, today) === 'done');
+    const thisWeek = today;
+
+    const fillDays = () => {
+        const pairs = [];
+        for (const r of fillable) pairs.push(new FieldPath('picks', r.id, 'days', suggestPrepDay(r.pick.need, today)), true);
+        write('fill-days', ...pairs);
+        toast(tx(`Set a prep day on ${fillable.length} — the day before each is needed`, `Día de prep puesto en ${fillable.length} — un día antes de cuando se necesita`));
+    };
+    const clearFinished = () => {
+        if (!window.confirm(tx(`Take the ${finished.length} finished item(s) off To prep?`, `¿Quitar ${finished.length} terminado(s) de Por hacer?`))) return;
+        const pairs = [];
+        for (const r of finished) pairs.push(new FieldPath('picks', r.id), deleteField());
+        write('clear-finished', ...pairs);
+    };
+
+    return (
+        <div className="space-y-3">
+            {/* Week nav + tools */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+                <button type="button" aria-label={tx('Previous week', 'Semana anterior')} onClick={() => setWeekKey(addDays(weekKey, -7))} className="w-9 h-9 rounded-lg bg-white border border-dd-line font-black">‹</button>
+                <div className="px-2 text-center min-w-[120px]">
+                    <div className="text-[14px] font-black text-dd-text leading-tight">{weekRangeLabel(weekKey, es)}</div>
+                    <div className="text-[10px] font-bold text-dd-text-2">{weekKey === thisWeek ? tx('Next 7 days', 'Próximos 7 días') : weekKey < thisWeek ? tx('Earlier', 'Antes') : tx('Later', 'Después')}</div>
+                </div>
+                <button type="button" aria-label={tx('Next week', 'Semana siguiente')} onClick={() => setWeekKey(addDays(weekKey, 7))} className="w-9 h-9 rounded-lg bg-white border border-dd-line font-black">›</button>
+                {weekKey !== thisWeek && <button type="button" onClick={() => setWeekKey(thisWeek)} className="text-[12px] font-bold px-2.5 py-1.5 rounded-lg bg-white border border-dd-line">{tx('Today', 'Hoy')}</button>}
+                <div className="flex-1" />
+                {fillable.length > 0 && (
+                    <button type="button" onClick={fillDays} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-amber-400 text-amber-950">⚡ {tx(`Plan ${fillable.length} by need-by`, `Planear ${fillable.length}`)}</button>
+                )}
+                {finished.length > 0 && (
+                    <button type="button" onClick={clearFinished} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-white border border-dd-line">🧹 {tx(`Clear ${finished.length} made`, `Quitar ${finished.length} hechos`)}</button>
+                )}
+                <button type="button" onClick={() => setAdding({ sec: 'other', en: '', alsoPick: true })} className="text-[12px] font-bold px-3 py-1.5 rounded-lg bg-dd-green text-white">＋ {tx('Add item', 'Agregar')}</button>
+            </div>
+
+            {/* Always rendered (fixed height) so it never shifts the cards under a finger. */}
+            {sorted.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 text-[11px] font-bold min-h-[20px]">
+                    {(attention.none + attention.late + attention.overdue) === 0 && <span className="px-2 py-0.5 rounded-full bg-green-100 text-green-800">✓ {tx('Every item has a prep day', 'Todo tiene día de prep')}</span>}
+                    {attention.overdue > 0 && <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800">{attention.overdue} {tx('missed a prep day', 'se pasaron')}</span>}
+                    {attention.late > 0 && <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800">{attention.late} {tx('prepped after it’s needed', 'después de cuando se necesita')}</span>}
+                    {attention.none > 0 && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">{attention.none} {tx('with no prep day', 'sin día de prep')}</span>}
+                </div>
+            )}
+
+            {sorted.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-dd-line bg-white p-6 text-center">
+                    <div className="text-sm text-dd-text-2 mb-3">{tx('Nothing to prep yet. Walk the list and tap what’s getting low.', 'Nada por hacer. Recorre la lista y toca lo que se acaba.')}</div>
+                    <button type="button" onClick={goList} className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white">📋 {tx('Go to All prep', 'Ir a Todo')}</button>
+                </div>
+            ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+                    {sorted.map(r => (
+                        <PlanLine key={r.id} {...{ es, tx, r, today, weekKeys, toggleDay, setNeed, setText, unpickItem }} />
+                    ))}
+                </div>
+            )}
+
+            {/* Week calendar */}
+            <div className="pt-1">
+                <div className="flex items-center gap-2 mb-1.5">
+                    <h3 className="font-black text-[15px] text-dd-text">📅 {tx('Week calendar', 'Calendario')} <span className="text-[12px] font-bold text-dd-text-2">{weekRangeLabel(weekKey, es)}</span></h3>
+                    <span className="text-[11px] text-dd-text-2 font-semibold">{tx('Tap an item when it’s made.', 'Toca cuando esté hecho.')}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2">
+                    {weekKeys.map(k => {
+                        const c = cal[k];
+                        const isToday = k === today;
+                        const made = c.prep.filter(r => r.pick.done[k]).length;
+                        return (
+                            <div key={k} className={`rounded-xl border bg-white overflow-hidden ${isToday ? 'border-amber-400 ring-2 ring-amber-300' : 'border-dd-line'} ${k < today ? 'opacity-75' : ''}`}>
+                                <div className={`px-2.5 py-1.5 flex items-center justify-between ${isToday ? 'bg-amber-100' : 'bg-dd-bg/50'} border-b border-dd-line`}>
+                                    <span className="font-black text-[13px] text-dd-text">{weekdayShort(k, es)} <span className="font-bold text-dd-text-2">{monthDay(k)}</span>{isToday && <span className="ml-1 text-[10px] text-amber-800">· {tx('today', 'hoy')}</span>}</span>
+                                    <span className="text-[10px] font-bold text-dd-text-2 tabular-nums">{c.prep.length ? `${made}/${c.prep.length}` : ''}</span>
+                                </div>
+                                <div className="p-1.5 space-y-1 min-h-[2.75rem]">
+                                    {c.prep.length === 0 && <div className="text-[11px] text-dd-text-2 text-center py-2">—</div>}
+                                    {c.prep.map(r => {
+                                        const d = r.pick.done[k];
+                                        return (
+                                            <button key={r.id} type="button" onClick={() => toggleDone(r.id, k)} aria-pressed={!!d}
+                                                className={`w-full text-left rounded-lg px-2 py-1.5 border text-[12px] leading-tight ${d ? 'bg-green-50 border-green-300 text-green-900' : 'bg-white border-dd-line text-dd-text'}`}>
+                                                <span className={`font-bold ${d ? 'line-through' : ''}`}>{d ? '✓ ' : '☐ '}{es ? r.item.es : r.item.en}</span>
+                                                {r.pick.qty && <span className="text-dd-text-2"> · {r.pick.qty}</span>}
+                                                {d && <span className="block text-[10px] text-green-800">{stampLine(d.by, d.atISO)}</span>}
+                                            </button>
+                                        );
+                                    })}
+                                    {c.due.length > 0 && (
+                                        <div className="text-[10.5px] font-semibold text-amber-800 px-1 pt-0.5">⏰ {tx('Needed', 'Se necesita')}: {c.due.map(r => (es ? r.item.es : r.item.en)).join(', ')}</div>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function PlanLine({ es, tx, r, today, weekKeys, toggleDay, setNeed, setText, unpickItem }) {
+    const { id, item, pick } = r;
+    const st = pickStatus(pick, today);
+    const ui = STATUS_UI[st];
+    const outside = pick.days.filter(d => !weekKeys.includes(d));
+    const needOpts = useMemo(() => {
+        const opts = Array.from({ length: 21 }, (_, i) => addDays(today, i));
+        if (pick.need && !opts.includes(pick.need)) opts.unshift(pick.need);
+        return opts;
+    }, [today, pick.need]);
+    return (
+        <div className={`rounded-xl border bg-white p-2.5 ${st === 'late' || st === 'overdue' ? 'border-red-300' : st === 'done' ? 'border-green-300' : 'border-dd-line'}`}>
+            <div className="flex items-start gap-2">
+                <div className="flex-1 min-w-0">
+                    <div className="font-black text-[14px] text-dd-text leading-tight break-words">{es ? item.es : item.en}</div>
+                    <div className="text-[10.5px] text-dd-text-2 mt-0.5">✓ {stampLine(pick.by, pick.atISO)}</div>
+                </div>
+                {ui && <span className={`shrink-0 text-[10.5px] font-bold px-2 py-0.5 rounded-full ${ui.cls}`}>{es ? ui.es : ui.en}</span>}
+                <button type="button" aria-label={tx('Remove from To prep', 'Quitar')} onClick={() => unpickItem(id)} className="shrink-0 w-7 h-7 rounded-full bg-dd-bg text-dd-text-2 font-black text-xs">✕</button>
+            </div>
+
+            <div className="flex items-center gap-2 mt-2 flex-wrap">
+                <label className="flex items-center gap-1 text-[11px] font-bold text-dd-text-2">
+                    {tx('Need by', 'Para')}
+                    <select value={pick.need || ''} onChange={e => setNeed(id, e.target.value || null)}
+                        className={`text-[13px] font-bold rounded-lg border px-1.5 py-1 ${pick.need ? 'border-amber-400 bg-amber-50 text-amber-950' : 'border-dd-line bg-white text-dd-text'}`}>
+                        <option value="">—</option>
+                        {needOpts.map(k => <option key={k} value={k}>{relDayLabel(k, today, es)}{k !== today && k !== addDays(today, 1) ? '' : ` (${monthDay(k)})`}</option>)}
+                    </select>
+                </label>
+                <BlurInput value={pick.qty} onCommit={v => setText(id, 'qty', v)} placeholder={item.unit ? tx(`How much (${item.unit})`, `Cuánto (${item.unit})`) : tx('How much', 'Cuánto')}
+                    className="flex-1 min-w-[120px] text-base sm:text-[13px] rounded-lg border border-dd-line px-2 py-1" label={tx('Amount', 'Cantidad')} />
+            </div>
+
+            <div className="mt-2">
+                <div className="text-[10.5px] font-bold text-dd-text-2 mb-1">{tx('Prep day(s)', 'Día(s) de prep')}</div>
+                <div className="grid grid-cols-7 gap-1">
+                    {weekKeys.map(k => {
+                        const on = pick.days.includes(k);
+                        const done = !!pick.done[k];
+                        const isNeed = pick.need === k;
+                        return (
+                            <button key={k} type="button" onClick={() => toggleDay(id, k)} aria-pressed={on}
+                                aria-label={`${dayLabel(k, es)}${on ? (done ? ' ✓' : ' ●') : ''}`}
+                                className={`rounded-lg py-1 border text-center leading-tight ${done ? 'bg-green-600 text-white border-green-700' : on ? 'bg-dd-green text-white border-dd-green' : 'bg-white text-dd-text border-dd-line'} ${k === today ? 'ring-2 ring-amber-300' : ''} ${k < today && !on ? 'opacity-50' : ''}`}>
+                                <span className="block text-[11px] font-black">{weekdayShort(k, es)}</span>
+                                <span className={`block text-[10px] ${on ? 'text-white/85' : 'text-dd-text-2'}`}>{done ? '✓' : monthDay(k)}</span>
+                                {isNeed && <span className={`block text-[9px] font-black ${on ? 'text-amber-200' : 'text-amber-700'}`}>⏰</span>}
+                            </button>
+                        );
+                    })}
+                </div>
+                {outside.length > 0 && (
+                    <div className="text-[10.5px] text-dd-text-2 mt-1">{tx('Also', 'También')}: {outside.map(d => dayLabel(d, es) + (pick.done[d] ? ' ✓' : '')).join(', ')}</div>
+                )}
+            </div>
+
+            <BlurInput value={pick.note} onCommit={v => setText(id, 'note', v)} placeholder={tx('Note (optional)', 'Nota (opcional)')}
+                className="mt-2 w-full text-base sm:text-[12px] rounded-lg border border-dd-line px-2 py-1" label={tx('Note', 'Nota')} />
+        </div>
+    );
+}
+
+// Text field that saves on blur / Enter — one write per edit, not per key.
+// Follows the live value until the user starts typing in it.
+function BlurInput({ value, onCommit, placeholder, className, label }) {
+    const [v, setV] = useState(value || '');
+    const focused = useRef(false);
+    useEffect(() => { if (!focused.current) setV(value || ''); }, [value]);
+    return (
+        <input type="text" value={v} aria-label={label} placeholder={placeholder} className={className} maxLength={200}
+            onFocus={() => { focused.current = true; }}
+            onChange={e => setV(e.target.value)}
+            onBlur={() => { focused.current = false; onCommit(v.trim()); }}
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+    );
+}
+
+// ── Modals ───────────────────────────────────────────────────────────
+function Sheet({ title, onClose, children }) {
+    // Portal to <body>: the Operations glass panels use backdrop-filter, which
+    // would make `fixed` position against the panel (off-screen when scrolled).
+    return (
+        <ModalPortal onBackPress={onClose}>
+        <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/40 p-0 sm:p-4" onClick={onClose}>
+            <div role="dialog" aria-label={title} className="w-full sm:max-w-sm bg-white rounded-t-2xl sm:rounded-2xl p-4 max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}
+                style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom,0px))' }}>
+                <h3 className="font-black text-base mb-3">{title}</h3>
+                {children}
+            </div>
+        </div>
+        </ModalPortal>
+    );
+}
+
+function ItemFields({ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, setSec }) {
+    const field = 'w-full text-base px-3 py-2 rounded-lg border border-dd-line';
+    return (
+        <div className="space-y-2">
+            <label className="block"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Name (English)', 'Nombre (inglés)')}</span>
+                <input value={en} onChange={e => setEn(e.target.value)} className={field} autoFocus /></label>
+            <label className="block"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Name (Spanish) — optional', 'Nombre (español) — opcional')}</span>
+                <input value={esName} onChange={e => setEsName(e.target.value)} className={field} /></label>
+            <div className="flex gap-2">
+                <label className="block flex-1"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Where it goes', 'Dónde va')}</span>
+                    <select value={sec} onChange={e => setSec(e.target.value)} className={field}>
+                        {PREP_SECTIONS.map(s => <option key={s.key} value={s.key}>{s.icon} {es ? s.es : s.en}</option>)}
+                    </select></label>
+                <label className="block w-28"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Unit', 'Unidad')}</span>
+                    <input value={unit} onChange={e => setUnit(e.target.value)} placeholder={tx('pans', 'bandejas')} className={field} /></label>
+            </div>
+        </div>
+    );
+}
+
+function AddItemModal({ es, tx, initial, onClose, onAdd }) {
+    const [en, setEn] = useState(initial.en || '');
+    const [esName, setEsName] = useState('');
+    const [unit, setUnit] = useState('');
+    const [sec, setSec] = useState(initial.sec || 'other');
+    return (
+        <Sheet title={initial.alsoPick ? tx('Add item to prep', 'Agregar para preparar') : tx('Add a prep item', 'Agregar prep')} onClose={onClose}>
+            <ItemFields {...{ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, setSec }} />
+            <div className="text-[11px] text-dd-text-2 mt-2">{tx('It stays on the list for next time.', 'Se queda en la lista para la próxima.')}</div>
+            <div className="flex justify-end gap-2 mt-4">
+                <button type="button" onClick={onClose} className="text-sm font-bold px-3 py-2 rounded-lg bg-dd-bg text-dd-text-2">{tx('Cancel', 'Cancelar')}</button>
+                <button type="button" disabled={!en.trim()} onClick={() => onAdd({ en, es: esName, unit, sec })}
+                    className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white disabled:opacity-40">{tx('Add', 'Agregar')}</button>
+            </div>
+        </Sheet>
+    );
+}
+
+function EditItemModal({ es, tx, item, onClose, onSave, onDelete }) {
+    const [en, setEn] = useState(item?.en || '');
+    const [esName, setEsName] = useState(item?.es || '');
+    const [unit, setUnit] = useState(item?.unit || '');
+    const [sec, setSec] = useState(item?.sec || 'other');
+    useEffect(() => { if (!item) onClose(); }, [item, onClose]);
+    if (!item) return null;
+    return (
+        <Sheet title={tx('Edit prep item', 'Editar prep')} onClose={onClose}>
+            <ItemFields {...{ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, setSec }} />
+            {item.by && item.by !== 'system' && <div className="text-[10.5px] text-dd-text-2 mt-2">{tx('Added by', 'Agregado por')} {stampLine(item.by, item.atISO)}</div>}
+            <div className="flex items-center justify-between gap-2 mt-4">
+                <button type="button" onClick={() => { if (window.confirm(tx(`Delete "${item.en}" from the prep list?`, `¿Eliminar "${item.es}" de la lista?`))) onDelete(); }}
+                    className="text-sm font-bold text-red-600 px-1">🗑 {tx('Delete', 'Eliminar')}</button>
+                <div className="flex gap-2">
+                    <button type="button" onClick={onClose} className="text-sm font-bold px-3 py-2 rounded-lg bg-dd-bg text-dd-text-2">{tx('Cancel', 'Cancelar')}</button>
+                    <button type="button" disabled={!en.trim()} onClick={() => onSave({ en: en.trim(), es: esName.trim() || en.trim(), unit, sec })}
+                        className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white disabled:opacity-40">{tx('Save', 'Guardar')}</button>
+                </div>
+            </div>
+        </Sheet>
+    );
+}
+
+export const __test = { SEED_ITEMS, sectionOf };

@@ -1,0 +1,142 @@
+import { describe, it, expect } from 'vitest';
+import {
+    buildSeedItems, slugId, normalizeItems, normalizePicks, groupBySection, matchesSearch,
+    addDays, weekStart, weekDays, dayLabel, relDayLabel, chiDayKey,
+    pickStatus, suggestPrepDay, sortPicked, buildWeekCalendar,
+    buildFullListHtml, buildPickedHtml, buildCalendarHtml, PREP_SECTIONS,
+} from './prepPlan';
+
+const pick = (o = {}) => ({ by: 'Andrew', atISO: '2026-12-12T21:45:00Z', need: null, qty: '', note: '', days: [], done: {}, ...o });
+
+describe('seed catalog', () => {
+    const seed = buildSeedItems();
+    it('has unique, field-path-safe ids and every section is a known one', () => {
+        const ids = Object.keys(seed);
+        expect(ids.length).toBeGreaterThan(80);
+        for (const id of ids) expect(id).toMatch(/^s-[a-z0-9-]+$/);
+        const secs = new Set(PREP_SECTIONS.map(s => s.key));
+        for (const it of Object.values(seed)) { expect(secs.has(it.sec)).toBe(true); expect(it.en).toBeTruthy(); expect(it.es).toBeTruthy(); }
+    });
+    it('includes the items Andrew named, in the Freezer', () => {
+        expect(seed[slugId('Fried Shrimp Rolls')].sec).toBe('freezer');
+        expect(seed[slugId('Crab Rangoons')].sec).toBe('freezer');
+    });
+    it('slugId strips accents and punctuation', () => {
+        expect(slugId('Bánh Mì Meat (traditional)')).toBe('s-banh-mi-meat-traditional');
+    });
+});
+
+describe('dates (Chicago calendar days)', () => {
+    it('addDays crosses months and DST without drifting', () => {
+        expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
+        expect(addDays('2026-03-07', 1)).toBe('2026-03-08');
+        expect(addDays('2026-03-08', 1)).toBe('2026-03-09');
+        expect(addDays('2026-11-01', -1)).toBe('2026-10-31');
+    });
+    it('weeks start Monday; Sunday belongs to the week before', () => {
+        expect(weekStart('2026-12-12')).toBe('2026-12-07'); // Sat
+        expect(weekStart('2026-12-13')).toBe('2026-12-07'); // Sun
+        expect(weekStart('2026-12-14')).toBe('2026-12-14'); // Mon
+        expect(weekDays('2026-12-07')).toEqual(['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13']);
+    });
+    it('labels', () => {
+        expect(dayLabel('2026-12-18', false)).toBe('Fri 12/18');
+        expect(dayLabel('2026-12-18', true)).toBe('Vie 12/18');
+        expect(relDayLabel('2026-12-12', '2026-12-12', false)).toBe('Today');
+        expect(relDayLabel('2026-12-13', '2026-12-12', false)).toBe('Tomorrow');
+    });
+    it('today is the Chicago date, not UTC', () => {
+        // 2026-12-13 03:00 UTC is still Dec 12 in Chicago (UTC-6).
+        expect(chiDayKey(new Date('2026-12-13T03:00:00Z'))).toBe('2026-12-12');
+    });
+});
+
+describe('normalizing Firestore data', () => {
+    it('drops junk, defaults the section, sorts days', () => {
+        const items = normalizeItems({ a: { en: 'X', sec: 'nope' }, b: { en: '' }, c: null, d: { en: 'Y', sec: 'freezer', es: '' } });
+        expect(items.map(i => [i.id, i.sec, i.es])).toEqual([['a', 'other', 'X'], ['d', 'freezer', 'Y']]);
+        const picks = normalizePicks({ a: { by: 'A', days: { '2026-12-15': true, '2026-12-14': true, junk: true, '2026-12-16': false }, done: { '2026-12-14': { by: 'B' } }, need: 'bad' } });
+        expect(picks.a.days).toEqual(['2026-12-14', '2026-12-15']);
+        expect(picks.a.done['2026-12-14'].by).toBe('B');
+        expect(picks.a.need).toBeNull();
+    });
+    it('groups in walk order and searches EN/ES without accents', () => {
+        const items = normalizeItems({ a: { en: 'Sweet Chili', es: 'Chile Dulce', sec: 'sauces' }, b: { en: 'Crab Rangoons', es: 'Rangoon de Cangrejo', sec: 'freezer' } });
+        expect(groupBySection(items).map(g => g.section.key)).toEqual(['freezer', 'sauces']);
+        expect(matchesSearch(items[0], 'dulce')).toBe(true);
+        expect(matchesSearch({ en: 'Jalapeños', es: 'Jalapeños' }, 'jalapenos')).toBe(true);
+    });
+});
+
+describe('planning', () => {
+    const today = '2026-12-12';
+    it('status: none / ok / late / overdue / done', () => {
+        expect(pickStatus(pick(), today)).toBe('none');
+        expect(pickStatus(pick({ days: ['2026-12-14'], need: '2026-12-17' }), today)).toBe('ok');
+        expect(pickStatus(pick({ days: ['2026-12-18'], need: '2026-12-17' }), today)).toBe('late');
+        expect(pickStatus(pick({ days: ['2026-12-10'] }), today)).toBe('overdue');
+        expect(pickStatus(pick({ days: ['2026-12-10'], done: { '2026-12-10': { by: 'A' } } }), today)).toBe('done');
+    });
+    it('suggests the day before it is needed, never before today', () => {
+        expect(suggestPrepDay('2026-12-17', today)).toBe('2026-12-16');
+        expect(suggestPrepDay('2026-12-13', today)).toBe('2026-12-12');
+        expect(suggestPrepDay('2026-12-12', today)).toBe('2026-12-12');
+        expect(suggestPrepDay('2026-12-01', today)).toBe('2026-12-12');
+    });
+    it('sorts needs-attention first, then soonest', () => {
+        const row = (en, p) => ({ id: en, item: { en }, pick: pick(p) });
+        const out = sortPicked([
+            row('ok later', { days: ['2026-12-16'] }), row('no day', {}), row('ok soon', { days: ['2026-12-13'] }),
+            row('missed', { days: ['2026-12-11'] }), row('made', { days: ['2026-12-12'], done: { '2026-12-12': { by: 'A' } } }),
+        ], today);
+        expect(out.map(r => r.id)).toEqual(['missed', 'no day', 'ok soon', 'ok later', 'made']);
+    });
+    it('calendar puts each line on its prep days and its due day', () => {
+        const wk = weekDays('2026-12-07');
+        const rows = [{ id: 'a', item: { en: 'Rolls' }, pick: pick({ days: ['2026-12-08', '2026-12-10', '2026-12-15'], need: '2026-12-11' }) }];
+        const cal = buildWeekCalendar(rows, wk);
+        expect(cal['2026-12-08'].prep).toHaveLength(1);
+        expect(cal['2026-12-10'].prep).toHaveLength(1);
+        expect(cal['2026-12-11'].due).toHaveLength(1);
+        expect(Object.values(cal).reduce((a, c) => a + c.prep.length, 0)).toBe(2); // 12/15 is next week
+    });
+});
+
+describe('print sheets', () => {
+    const items = normalizeItems({ a: { en: 'Fried Shrimp Rolls', es: 'Rollos', sec: 'freezer', unit: 'trays' }, b: { en: '<b>Mayo</b>', sec: 'sauces' } });
+    const picks = { a: pick({ need: '2026-12-17', days: ['2026-12-16'], qty: '2 trays' }) };
+    const now = new Date('2026-12-12T21:45:00Z');
+    const base = { es: false, storeLabel: 'Webster', staffName: 'Andrew Shih', today: '2026-12-12', now };
+    it('whole list: header stamp, every item, picked shaded, HTML escaped', () => {
+        const html = buildFullListHtml({ items, picks, ...base });
+        expect(html).toContain('Prep List — Webster');
+        expect(html).toContain('Printed Sat, Dec 12, 2026, 3:45 PM · by Andrew Shih');
+        expect(html).toContain('<tr class="on"><td class="box">■</td><td>Fried Shrimp Rolls <b>· 2 trays</b>');
+        expect(html).toContain('Andrew · Dec 12, 3:45 PM');
+        expect(html).toContain('&lt;b&gt;Mayo&lt;/b&gt;');
+        expect(html).not.toContain('<b>Mayo</b>');
+    });
+    it('to-prep list and calendar', () => {
+        const rows = [{ id: 'a', item: items[0], pick: picks.a }];
+        const p = buildPickedHtml({ rows, ...base });
+        expect(p).toContain('Wed 12/16');
+        expect(p).toContain('Thu 12/17');
+        const c = buildCalendarHtml({ rows, weekKeys: weekDays('2026-12-14'), ...base });
+        expect(c).toContain('size:landscape');
+        expect(c).toContain('Wednesday 12/16');
+        expect(c).toContain('☐ Fried Shrimp Rolls · 2 trays');
+        expect(c).toContain('Needed</'.slice(0, 6));
+    });
+});
+
+describe('stable on-screen order', () => {
+    it('ignores status/days so a tap never moves the card', async () => {
+        const { stableSortPicked } = await import('./prepPlan');
+        const row = (en, sec, order, p) => ({ id: en, item: { en, sec, order }, pick: pick(p) });
+        const a = [row('Mayo', 'sauces', 13, {}), row('Rolls', 'freezer', 0, { days: ['2026-12-20'] }), row('Rangoons', 'freezer', 1, {})];
+        const before = stableSortPicked(a).map(r => r.id);
+        a[2].pick.days = ['2026-12-01']; // now "overdue"
+        expect(stableSortPicked(a).map(r => r.id)).toEqual(before);
+        expect(before).toEqual(['Rolls', 'Rangoons', 'Mayo']);
+    });
+});
