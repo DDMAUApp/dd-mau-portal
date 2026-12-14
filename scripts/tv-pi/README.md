@@ -1,5 +1,49 @@
 # TV Pi setup — the checklist for every new or re-flashed card
 
+## Preferred (2026-12-14): a ready-to-plug card, built on the Mac
+Everything is on the card — both stores' Wi-Fi, kiosk, Pi 4 color fix
+(`tv-fullrange.sh`), watchdog, Chromium prefs — and first boot installs
+Chromium + Tailscale and reboots into the menu (~5-10 min, needs internet).
+1. Once: `python3 scripts/tv-pi/card/card-secrets.py "<store-1 SSID>" "<store-2 SSID>"`
+   (owner types the Pi password + each Wi-Fi password; only hashes are saved to
+   `~/.config/ddmau-tv-card/secrets.json` — delete that folder when done).
+2. Per card: `diskutil list external`, then
+   `scripts/tv-pi/card/flash-card.sh <hostname> <tv_id> <diskN>` (asks "yes" + the Mac password).
+   OS image: `~/Developer/tv-pi-images/2026-11-30-raspios-trixie-arm64.img.xz`
+   (same build as the Webster photo TV; checksum-pinned in the script).
+3. Boot it on the store Wi-Fi (~5-10 min first-time setup, one reboot). Then
+   from the Mac: `ssh ddmau@<ip> sudo tailscale up --reset` (owner opens the
+   login link; in the Tailscale admin console "Disable key expiry" on the
+   machine), verify (below), and lock it:
+   `ssh ddmau@<ip> sudo /usr/local/sbin/ddmau-protect`. Unlock to change
+   things: `sudo /usr/local/sbin/ddmau-unprotect` (both reboot).
+   ddmau has passwordless sudo (SSH is key-only) so every fix is remote.
+First-boot log on the Pi: `/var/log/ddmau-firstboot.log`.
+Maryland Heights (2026-12-14): `ddmau-md-tv1` → `maryland-1`, `ddmau-md-tv2` → `maryland-2`,
+`ddmau-md-photos` → `maryland-photos`.
+
+## What every TV Pi has (2026-12-14 standard)
+- Chromium opens `file:///usr/local/share/ddmau/start.html?tv=<id>` first: it
+  shows `/var/lib/ddmau-tv/last-good.png` (last good picture of the menu) at
+  once and switches to the live menu as soon as app.ddmaustl.com answers — so a
+  Pi that boots with the internet down still shows the menu.
+- The watchdog screenshots the live menu hourly while its heartbeat is healthy;
+  `ddmau-save-snapshot` (root cron 15:15 daily) copies it to the card, through
+  the overlay when power-cut protection is on.
+- Invisible mouse pointer (`make-blank-cursor.py`, labwc `XCURSOR_THEME`).
+- Power-cut protection (overlay) + weekly reboot Sun 4:30; Tailscale; timezone
+  America/Chicago; passwordless sudo.
+
+Bring an existing Pi up to this standard from the Mac:
+1. `scp scripts/tv-pi/grant-remote-access.sh ddmau@<ip>:/tmp/ && ssh -t ddmau@<ip> sudo sh /tmp/grant-remote-access.sh`
+   (owner types the Pi password once + opens the Tailscale link; skip if
+   `sudo -n true` already works and Tailscale is logged in).
+2. Protection must be OFF. `scripts/tv-pi/upgrade-tv-pi.sh ddmau@<ip> [ssh opts]`
+   (idempotent; takes effect at the next reboot).
+3. Reboot, check the menu, then `sudo /usr/local/sbin/ddmau-protect`.
+
+## Older method (Imager GUI + setup script over SSH)
+
 Every TV Pi gets the **power-cut protection** (read-only system). Without it, an
 outage can damage the card. On 2026-11-25 a day-long outage at Webster killed
 the photo TV that way, and the card had to be re-flashed.

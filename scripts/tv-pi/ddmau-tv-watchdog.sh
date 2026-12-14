@@ -123,6 +123,29 @@ restart_browser() {
   return 0
 }
 
+# "Last good menu" picture (2026-12-14). While the page is HEALTHY (fresh
+# heartbeat) and the browser has been up 10+ min (so it is the live menu, not
+# the start page), save a screenshot at most hourly. ddmau-save-snapshot (root,
+# daily) keeps it across reboots; start.html shows it when the Pi starts with
+# no internet. Never fatal.
+snapshot_if_due() {
+  [ "$DRY" = "1" ] && return 0
+  command -v grim >/dev/null 2>&1 || return 0
+  [ "$(browser_age_s || echo 0)" -ge 600 ] || return 0
+  local last; last="$(read_num "$STATE/last_snapshot" 0)"
+  [ $(( $(now_s) - last )) -ge 3600 ] || return 0
+  local wl; wl="$(ls /run/user/"$(id -u)"/wayland-* 2>/dev/null | grep -v lock | head -1)"
+  [ -n "$wl" ] || return 0
+  if XDG_RUNTIME_DIR="/run/user/$(id -u)" WAYLAND_DISPLAY="$(basename "$wl")" grim "$STATE/last-good.png.tmp" 2>/dev/null \
+     && [ "$(stat -c %s "$STATE/last-good.png.tmp" 2>/dev/null || echo 0)" -ge 20000 ]; then
+    mv -f "$STATE/last-good.png.tmp" "$STATE/last-good.png"
+    put last_snapshot "$(now_s)"
+  else
+    rm -f "$STATE/last-good.png.tmp"
+  fi
+  return 0
+}
+
 # Seconds since our last heartbeat, measured against FIRESTORE's clock (the
 # response Date header) so a wrong Pi clock can never fake staleness. Prints
 # the age, or "ERR <reason>" with a non-zero exit — never a number on failure.
@@ -177,6 +200,7 @@ if [ "$age" -le "$STALE_S" ]; then
   put stale_streak 0
   if [ "$(since_restart_s)" -gt "$HEALTHY_RESET_S" ] && [ "$DRY" != "1" ]; then rm -f "$STATE/fail_count"; fi
   status "ok" "healthy — heartbeat ${age}s old (tv=$TV_ID)"
+  snapshot_if_due
   exit 0
 fi
 # Stale. One reading is not proof (the page's own catch-up write may be seconds

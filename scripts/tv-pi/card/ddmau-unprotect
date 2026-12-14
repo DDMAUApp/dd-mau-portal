@@ -1,0 +1,7 @@
+#!/bin/sh
+# DD Mau TV Pi: turn OFF the power-cut protection (card writable again) and
+# reboot. Make your change, then: sudo /usr/local/sbin/ddmau-protect
+set -e
+raspi-config nonint do_overlayfs 1
+echo "UNPROTECT_OK — rebooting (writable after reboot)"
+systemctl reboot

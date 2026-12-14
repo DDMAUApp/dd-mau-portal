@@ -1,0 +1,10 @@
+#!/bin/sh
+# DD Mau TV Pi: turn ON the power-cut protection (read-only card) and reboot.
+# Root-owned at /usr/local/sbin; ddmau may run it with sudo, no password
+# (/etc/sudoers.d/020-ddmau-tv). Undo: sudo /usr/local/sbin/ddmau-unprotect
+set -e
+echo "30 4 * * 0 root /sbin/reboot" > /etc/cron.d/ddmau-weekly-reboot
+raspi-config nonint do_overlayfs 0
+grep -q overlayroot=tmpfs /boot/firmware/cmdline.txt && echo "overlay: ON after reboot"
+echo "PROTECT_OK — rebooting"
+systemctl reboot

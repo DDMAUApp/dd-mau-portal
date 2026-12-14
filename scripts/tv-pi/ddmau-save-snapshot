@@ -1,0 +1,36 @@
+#!/bin/sh
+# DD Mau TV Pi: keep the "last good menu" picture across reboots (root, daily
+# via /etc/cron.d/ddmau-snapshot). The watchdog saves a fresh screenshot of the
+# LIVE menu (only while its heartbeat is healthy) to
+# /home/ddmau/.cache/ddmau-tv-watchdog/last-good.png; this copies it to
+# /var/lib/ddmau-tv/last-good.png, which start.html shows when the Pi starts
+# with no internet.
+#
+# With power-cut protection ON the root filesystem is a RAM overlay, so the
+# copy also goes to the real card underneath (/media/root-ro, ext4 =
+# journaled): remounted read-write for a moment, written to a temp file +
+# renamed (atomic), synced, read-only again. Skips everything when the
+# picture hasn't changed, so a static menu means no card writes at all.
+set -eu
+SRC=/home/ddmau/.cache/ddmau-tv-watchdog/last-good.png
+REL=var/lib/ddmau-tv/last-good.png
+[ -s "$SRC" ] || exit 0
+# Sanity: a real PNG of a plausible size (20 KB .. 40 MB).
+[ "$(head -c 8 "$SRC" | od -An -tx1 | tr -d ' \n')" = "89504e470d0a1a0a" ] || { echo "not a PNG"; exit 1; }
+sz=$(stat -c %s "$SRC"); [ "$sz" -ge 20000 ] && [ "$sz" -le 40000000 ] || { echo "odd size $sz"; exit 1; }
+
+save_to() {  # $1 = filesystem root ("" or /media/root-ro)
+  mkdir -p "$1/var/lib/ddmau-tv"
+  cp "$SRC" "$1/$REL.tmp" && sync && mv -f "$1/$REL.tmp" "$1/$REL" && sync
+}
+# The running system (start.html reads this path).
+cmp -s "$SRC" "/$REL" || save_to ""
+# The real card, when the overlay is on.
+if grep -q 'overlayroot=tmpfs' /proc/cmdline && mountpoint -q /media/root-ro; then
+  if ! cmp -s "$SRC" "/media/root-ro/$REL"; then
+    mount -o remount,rw /media/root-ro
+    save_to /media/root-ro || true
+    mount -o remount,ro /media/root-ro
+    echo "$(date -Is) saved to card (overlay)"
+  fi
+fi
