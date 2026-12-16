@@ -40,6 +40,7 @@ import { MENU_DATA } from '../data/menu';
 import { useMenuConfigLegacy } from '../data/menuConfig';
 import { subscribeMenuOverrides, applyMenuOverrides } from '../data/menuOverrides';
 import { urlIsVideo } from '../data/menuImageUpload';
+import { normalizeName, soldOutKeys, zoneIsSoldOut, soldOutCount } from '../data/soldOutZones';
 import {
     subscribeTvConfig, MODES, resolveActiveOrLastDaypart,
     DEFAULT_ROTATE_SECONDS, DEFAULT_IMAGE_ROTATE_SECONDS,
@@ -314,16 +315,7 @@ const LOC_LABEL = {
     maryland: 'MD Heights',
 };
 
-// Normalize for 86 fuzzy matching (strip diacritics + punctuation).
-function normalizeName(s) {
-    return String(s || '')
-        .normalize('NFD')
-        .replace(/[̀-ͯ]/g, '')
-        .toLowerCase()
-        .replace(/[^a-z0-9 ]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
+// normalizeName lives in ../data/soldOutZones (shared with the zone matcher).
 
 function MenuDisplayInner({ tvId = 'webster' }) {
     // Initial state reads from localStorage SYNCHRONOUSLY on first
@@ -546,8 +538,9 @@ function MenuDisplayInner({ tvId = 'webster' }) {
         const unsub = onSnapshot(ref, (snap) => {
             const data = snap.exists() ? snap.data() : null;
             const items = Array.isArray(data?.items) ? data.items : [];
-            const outOfStock = items.filter(i => i?.status === 'OUT_OF_STOCK' && i?.name);
-            const nextSet = new Set(outOfStock.map(i => normalizeName(i.name)));
+            // Legacy normalized names + canonical names + guid: keys
+            // (zones linked to POS items match by guid or exact name).
+            const nextSet = soldOutKeys(items);
             setSixed(nextSet);
             saveCachedSixed(tvId, nextSet);
             setSixedUpdatedAt(new Date());
@@ -720,7 +713,7 @@ function MenuDisplayInner({ tvId = 'webster' }) {
                 <span className="font-bold">Live menu</span>
                 {sixedUpdatedAt && sixed.size > 0 && (
                     <span className="opacity-60 ml-1">
-                        · {sixed.size} sold out today
+                        · {soldOutCount(sixed)} sold out today
                     </span>
                 )}
             </div>
@@ -1020,16 +1013,9 @@ export function ImageModeLayout({
     // combine them.
     const zonesOnCurrentPage = imageHitZones.filter(z =>
         (z.page ?? 0) === currentUrlIdx && z.itemName);
-    const activeZonesOnPage = zonesOnCurrentPage.filter(z => {
-        // Fuzzy name match against the 86 set (same normalize() used
-        // for data-mode matching above).
-        const candidates = [
-            z.itemName,
-            `${z.itemName} ${z.category || ''}`,
-            `${z.category || ''} ${z.itemName}`,
-        ].map(normalizeName);
-        return candidates.some(n => n && sixed.has(n));
-    });
+    // Zones linked to POS items (soldOutWhen) match exactly; older zones
+    // fall back to the loose item-name match.
+    const activeZonesOnPage = zonesOnCurrentPage.filter(z => zoneIsSoldOut(z, sixed));
     const priceZonesOnPage = zonesOnCurrentPage.filter(z =>
         z.priceOverride && String(z.priceOverride).trim().length > 0);
     const qrZonesOnPage = zonesOnCurrentPage.filter(z =>

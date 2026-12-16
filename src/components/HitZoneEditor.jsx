@@ -170,8 +170,13 @@ export default function HitZoneEditor({
 
     // ── Zone CRUD ──────────────────────────────────────────────
     const setZoneItem = (idx, item) => {
-        setZones(prev => prev.map((z, i) =>
-            i === idx ? { ...z, itemName: item.nameEn, category: item.category } : z));
+        // Picking an item by hand replaces any POS link (soldOutWhen) the
+        // zone was built with, so the SOLD OUT stamp follows the new pick.
+        setZones(prev => prev.map((z, i) => {
+            if (i !== idx) return z;
+            const { soldOutWhen: _dropped, ...rest } = z;
+            return { ...rest, itemName: item.nameEn, category: item.category };
+        }));
         setPickerForZoneIdx(null);
         setPickerFilter('');
     };
@@ -441,6 +446,12 @@ export default function HitZoneEditor({
                                             <span className="flex-1 text-[11px] font-bold text-emerald-900 truncate" title={`${zone.category} — ${zone.itemName}`}>
                                                 {zone.itemName}
                                             </span>
+                                            {Array.isArray(zone.soldOutWhen) && (
+                                                <span className="text-[9px] font-black uppercase tracking-wider px-1 rounded bg-emerald-100 text-emerald-800"
+                                                    title={tx('SOLD OUT when 86\'d in the POS: ', 'AGOTADO cuando se marca 86 en el POS: ') + zone.soldOutWhen.map(g => (g?.all || []).map(r => (typeof r === 'string' ? r : r?.name)).join(' + ')).join(' · or · ')}>
+                                                    POS
+                                                </span>
+                                            )}
                                             <input type="text"
                                                 value={zone.priceOverride || ''}
                                                 onChange={(e) => setZonePrice(zoneIdx, e.target.value)}
