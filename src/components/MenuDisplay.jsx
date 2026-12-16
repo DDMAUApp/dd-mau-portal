@@ -1505,14 +1505,23 @@ function SoldOutSticker({ zone }) {
                 top: `${zone.y * 100}%`,
                 width: `${zone.width * 100}%`,
                 height: `${zone.height * 100}%`,
+                // Label scales to the zone (cqh/cqw) so a stamp on a thin
+                // footnote line (e.g. "*sub brown rice") stays inside its box
+                // instead of a fixed-size label spilling over it (2026-12-16).
+                containerType: 'size',
             }}>
             {/* Background block — partial-transparency red so the
                 item name underneath still reads ghosted */}
             <div className="absolute inset-0 bg-red-600/55 border-2 border-red-700 rounded shadow-lg" />
             {/* Diagonal strike band */}
             <div className="absolute inset-0 flex items-center justify-center">
-                <div className="bg-red-700 text-white px-2 py-0.5 text-[clamp(10px,2vw,18px)] font-black uppercase tracking-widest shadow-2xl"
-                    style={{ transform: 'rotate(-8deg)' }}>
+                <div className="bg-red-700 text-white font-black uppercase tracking-widest shadow-2xl whitespace-nowrap"
+                    style={{
+                        transform: 'rotate(-5deg)',
+                        fontSize: 'clamp(7px, min(45cqh, 10cqw), 18px)',
+                        lineHeight: 1.15,
+                        padding: '0.05em 0.5em',
+                    }}>
                     Sold&nbsp;Out
                 </div>
             </div>
