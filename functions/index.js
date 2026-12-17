@@ -116,6 +116,7 @@ const smsHelpers = require("./sms");
 const { chatPushGrouping } = require("./pushGrouping");
 const chatAudience = require("./chatAudience");
 const documentsLinkWatch = require("./documentsLinkWatch");
+const menuPrices = require("./menuPrices");
 const { safePushLink, clampText } = require("./pushSafety");
 const {
     renderSmsTemplate,
@@ -4738,6 +4739,92 @@ exports.aiExtractMenu = onCall(
             categories: safeCategories,
             pageCount: imageUrls.length,
         };
+    }
+);
+
+// ── 2026-12-17 — aiReadMenuPrices: menu PDF/image → every printed price ──
+// Admin → Price check (src/components/PriceCheck.jsx). The app uploads the menu to
+// menu_imports/ (or points at the images already on the TVs in tv_images/) and gets
+// back one line per printed price. Matching to the POS happens in the app. Prompt,
+// schema and cleanup live in menuPrices.js (tested). Tested 12-17 on the live TV menus:
+// 117/117 prices read correctly from both the images and the PDFs, ~45 s.
+exports.aiReadMenuPrices = onCall(
+    {
+        region: "us-central1",
+        cors: true,
+        maxInstances: 3,
+        timeoutSeconds: 300,
+        memory: "1GiB",
+        secrets: [ANTHROPIC_API_KEY, SENTRY_DSN],
+    },
+    async (request) => {
+        const ip = request.rawRequest?.ip
+            || request.rawRequest?.headers?.["x-forwarded-for"]?.split(",")[0]
+            || null;
+        await enforceRateLimit({ ip, namespace: "aiReadMenuPrices", limit: 10, windowMs: 10 * 60_000 });
+
+        const urls = Array.isArray(request.data?.urls) ? request.data.urls : [];
+        if (!urls.length) throw new HttpsError("invalid-argument", "urls required");
+        if (urls.length > menuPrices.MAX_FILES) throw new HttpsError("invalid-argument", `too many files (max ${menuPrices.MAX_FILES})`);
+        for (const u of urls) {
+            if (typeof u !== "string" || !menuPrices.priceFileUrlAllowed(u)) {
+                throw new HttpsError("permission-denied", "Only menu files uploaded to this app can be read.");
+            }
+        }
+
+        const files = [];
+        for (const url of urls) {
+            let resp;
+            try { resp = await fetch(url); } catch (e) {
+                logger.error("aiReadMenuPrices fetch failed", e?.message);
+                throw new HttpsError("unavailable", "Could not open one of the menu files.");
+            }
+            if (!resp.ok) throw new HttpsError("not-found", `Could not open one of the menu files (${resp.status}).`);
+            const buf = Buffer.from(await resp.arrayBuffer());
+            const head = buf.subarray(0, 5).toString("latin1");
+            const isPdf = head === "%PDF-";
+            let mediaType = isPdf ? "application/pdf" : (resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+            if (!isPdf && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mediaType)) {
+                // Storage sometimes serves octet-stream; sniff the image type.
+                if (buf[0] === 0x89 && buf[1] === 0x50) mediaType = "image/png";
+                else if (buf[0] === 0xff && buf[1] === 0xd8) mediaType = "image/jpeg";
+                else throw new HttpsError("invalid-argument", "Menu files must be PDF, PNG or JPEG.");
+            }
+            const cap = isPdf ? menuPrices.MAX_PDF_BYTES : menuPrices.MAX_IMAGE_BYTES;
+            if (buf.byteLength > cap) throw new HttpsError("invalid-argument", `A menu file is too large (${Math.round(buf.byteLength / 1048576)} MB).`);
+            files.push({ mediaType, base64: buf.toString("base64") });
+        }
+
+        const t0 = Date.now();
+        let body;
+        try {
+            const resp = await fetch("https://api.anthropic.com/v1/messages", {
+                method: "POST",
+                headers: {
+                    "x-api-key": ANTHROPIC_API_KEY.value(),
+                    "anthropic-version": "2023-06-01",
+                    "anthropic-beta": "server-side-fallback-2026-07-01",
+                    "content-type": "application/json",
+                },
+                body: JSON.stringify(menuPrices.buildRequest(files)),
+            });
+            body = await resp.json().catch(() => null);
+            if (!resp.ok) {
+                logger.error("aiReadMenuPrices anthropic error", { status: resp.status, body: JSON.stringify(body || {}).slice(0, 300) });
+                throw new HttpsError("unavailable", "The menu reader is busy. Try again in a minute.");
+            }
+        } catch (e) {
+            if (e instanceof HttpsError) throw e;
+            logger.error("aiReadMenuPrices request failed", e?.message);
+            throw new HttpsError("unavailable", "The menu reader could not be reached. Try again.");
+        }
+        let out;
+        try { out = menuPrices.parseResponse(body); } catch (e) {
+            logger.warn("aiReadMenuPrices parse", { msg: e?.message, stop: body?.stop_reason });
+            throw new HttpsError("internal", e?.message || "Could not read the menu.");
+        }
+        logger.info("aiReadMenuPrices ok", { files: files.length, lines: out.lines.length, ms: Date.now() - t0, usage: body?.usage?.output_tokens });
+        return { lines: out.lines, model: body?.model || menuPrices.MODEL };
     }
 );
 

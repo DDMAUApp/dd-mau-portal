@@ -63,6 +63,8 @@ import AdminHub, { AdminToolHeader } from './AdminHub';
 import StaffUsageAudit from './StaffUsageAudit';
 import TestActivityLog from './TestActivityLog';
 import CateringSettings from './CateringSettings';
+// Price check (owner-only): menu prices vs POS. Lazy: exceljs + matcher load only when opened.
+const PriceCheck = reactLazy(() => import('./PriceCheck'));
 import PosStaffMatch from './PosStaffMatch';
 import TrainingAssignmentsPanel from './TrainingAssignmentsPanel';
 import TimecardDisputesPanel from './TimecardDisputesPanel';
@@ -2629,6 +2631,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                 orderlog:         { emoji: '📞', tint: 'tint-sky',    label: hubTx('Order log', 'Pedidos') },
                 recipeaudit:      { emoji: '🔍', tint: 'tint-purple', label: hubTx('Recipe views', 'Recetas') },
                 catering:         { emoji: '🥡', tint: 'tint-orange', label: hubTx('Catering', 'Catering') },
+                pricecheck:       { emoji: '💲', tint: 'tint-green', label: hubTx('Price check', 'Revisar precios') },
                 testactivity:     { emoji: '🧪', tint: 'tint-purple', label: hubTx('Test login activity', 'Actividad de prueba') },
                 inventorylists:   { emoji: '🗒️', tint: 'tint-orange', label: hubTx('Inv. lists', 'Listas inv.') },
                 danger:           { emoji: '⚠️', tint: 'tint-red',    label: hubTx('Danger zone', 'Zona peligrosa') },
@@ -2646,7 +2649,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                 { id: 'g-money',    emoji: '💰', title: hubTx('Money', 'Dinero'),
                     tools: [...(isAdmin(staffName, staffList) ? ['payroll'] : []), 'laborhistory'] },
                 { id: 'g-stickers', emoji: '🏷', title: hubTx('Stickers & Menu', 'Etiquetas y Menú'),
-                    tools: ['labelformat', 'printers', 'menueditor', 'menuscreens', 'catering'] },
+                    tools: ['labelformat', 'printers', 'menueditor', 'menuscreens', 'catering', ...(isAdmin(staffName, staffList) ? ['pricecheck'] : [])] },
                 { id: 'g-comms',    emoji: '📣', title: hubTx('Communication', 'Comunicación'),
                     tools: ['push', 'chathistory'] },
                 { id: 'g-hiring',   emoji: '🧾', title: hubTx('Hiring & Compliance', 'Contratación y Cumplimiento'),
@@ -2776,6 +2779,11 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                         lock-screen Install app sheet (/tester_requests). */}
                     {show('testers') && <TesterRequestsPanel language={language} staffName={staffName} />}
                     {show('catering') && <CateringSettings language={language} staffList={staffList} staffName={staffName} />}
+                    {show('pricecheck') && isAdmin(staffName, staffList) && (
+                        <ReactSuspense fallback={<div className="glass-card p-4 text-sm text-gray-500">Loading…</div>}>
+                            <PriceCheck language={language} staffName={staffName} />
+                        </ReactSuspense>
+                    )}
                     {show('posmatch') && <PosStaffMatch language={language} staffList={staffList} staffName={staffName} />}
                     {show('usage') && <StaffUsageAudit
                         staffList={staffList}
