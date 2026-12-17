@@ -110,4 +110,16 @@ describe('mergePosItems / zoneFromPosPick', () => {
         expect(zoneIsSoldOut(z, soldOutKeys([{ name: 'Vegan Cheese Rolls (2)', status: 'OUT_OF_STOCK' }]))).toBe(true);
         expect(zoneIsSoldOut(z, soldOutKeys([{ name: 'Veggie Egg Rolls (2)', status: 'OUT_OF_STOCK' }]))).toBe(false);
     });
+    it('stores POS ids per store; a renamed item still matches by id', async () => {
+        const { zoneFromPosPick, zoneIsSoldOut, soldOutKeys } = await import('./soldOutZones');
+        const z = zoneFromPosPick({ page: 0 }, 'Vegan Cheese Rolls (2)', ['w-guid', 'm-guid']);
+        expect(z.soldOutWhen).toEqual([
+            { all: [{ name: 'Vegan Cheese Rolls (2)', guid: 'w-guid' }] },
+            { all: [{ name: 'Vegan Cheese Rolls (2)', guid: 'm-guid' }] },
+        ]);
+        // Renamed in the POS: id still matches.
+        expect(zoneIsSoldOut(z, soldOutKeys([{ name: 'Cheesy Vegan Rolls', guid: 'm-guid', status: 'OUT_OF_STOCK' }]))).toBe(true);
+        // Unrelated item: no.
+        expect(zoneIsSoldOut(z, soldOutKeys([{ name: 'Flan', guid: 'x', status: 'OUT_OF_STOCK' }]))).toBe(false);
+    });
 });

@@ -32,7 +32,7 @@ import { Component, useEffect, useMemo, useRef, useState } from 'react';
 import { collection, doc, onSnapshot, query, where, limit, setDoc, serverTimestamp, getDocFromServer } from 'firebase/firestore';
 import { db } from '../firebase';
 import { isTvImpersonationBlocked } from '../data/tvHeartbeatGate';
-import { tvConfigIsStale, mayReloadForStale } from '../data/tvStaleConfig';
+import { tvConfigIsStale, mayReloadForStale, serverWantsReload, sixedDiffers, outageProbeStep } from '../data/tvStaleConfig';
 import { resolveTransition, tvSlideStyle } from '../data/tvTransitions';
 import { normalizeImageBackground, bgFrameInset } from '../data/tvBackgrounds';
 import TvBackgroundLayer from './TvBackgroundLayer';
@@ -325,6 +325,16 @@ function MenuDisplayInner({ tvId = 'webster' }) {
     const [tvConfig, setTvConfig] = useState(() => loadCachedTvConfig(tvId));
     const [overrides, setOverrides] = useState(() => loadCachedOverrides(tvId));
     const [sixed, setSixed] = useState(() => loadCachedSixed(tvId));
+    // Read by the 3-minute server check (outage recovery) — refs so the
+    // interval always sees the current values. locationRef is set where
+    // `location` is computed below.
+    const sixedRef = useRef(sixed);
+    sixedRef.current = sixed;
+    // What the LIVE 86 listener last delivered (null = nothing yet), and how
+    // many server checks in a row disagreed with it.
+    const listenerSixedRef = useRef(null);
+    const sixedMismatchRef = useRef(0);
+    const locationRef = useRef(null);
     const [sixedUpdatedAt, setSixedUpdatedAt] = useState(null);
     const [now, setNow] = useState(() => new Date());
 
@@ -365,10 +375,48 @@ function MenuDisplayInner({ tvId = 'webster' }) {
                 ]);
                 if (!alive || !snap?.exists?.()) return;
                 const server = { tvId, ...snap.data() };
-                if (!tvConfigIsStale(tvConfigRef.current, server)) return;
-                console.warn('tv config listener stale — applying server copy', tvId, server.publishedVersion);
-                setTvConfig(server);
-                saveCachedTvConfig(tvId, server);
+                // Reload TV pressed while our listener was dead → do it now.
+                if (serverWantsReload(reloadSeenRef.current, server.reloadRequestedAt)) {
+                    console.warn('reload requested (seen via server check)', tvId);
+                    try { window.location.reload(); } catch { /* ignore */ }
+                    return;
+                }
+                // SOLD OUT list: compare the server's 86 doc with what's on
+                // screen. Show the server's list right away; if it differed,
+                // the 86 listener is dead → reload once (≤ 1 per 20 min).
+                let sixedStale = false;
+                try {
+                    const s86 = await Promise.race([
+                        getDocFromServer(doc(db, 'ops', `86_${locationRef.current || 'webster'}`)),
+                        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 20_000)),
+                    ]);
+                    if (alive && s86?.exists?.()) {
+                        const items = Array.isArray(s86.data()?.items) ? s86.data().items : [];
+                        const serverSet = soldOutKeys(items);
+                        // Show the server's list now if the screen differs.
+                        if (sixedDiffers(sixedRef.current, serverSet)) {
+                            console.warn('86 differs from server — applying server copy', tvId);
+                            setSixed(serverSet);
+                            saveCachedSixed(tvId, serverSet);
+                        }
+                        // Listener dead = it disagrees with the server on two
+                        // checks in a row (one miss can be a change landing
+                        // between the two reads) → reload for a fresh one.
+                        if (sixedDiffers(listenerSixedRef.current, serverSet)) {
+                            sixedMismatchRef.current += 1;
+                            sixedStale = sixedMismatchRef.current >= 2;
+                        } else {
+                            sixedMismatchRef.current = 0;
+                        }
+                    }
+                } catch { /* offline / timeout — next check retries */ }
+                const configStale = tvConfigIsStale(tvConfigRef.current, server);
+                if (!configStale && !sixedStale) return;
+                if (configStale) {
+                    console.warn('tv config listener stale — applying server copy', tvId, server.publishedVersion);
+                    setTvConfig(server);
+                    saveCachedTvConfig(tvId, server);
+                }
                 let last = null;
                 try { last = sessionStorage.getItem('ddmau:tv_stale_reload_at'); } catch { /* storage blocked */ }
                 if (mayReloadForStale(last)) {
@@ -454,6 +502,7 @@ function MenuDisplayInner({ tvId = 'webster' }) {
     }, []);
 
     const location = tvConfig?.location || (tvId === 'maryland' ? 'maryland' : 'webster');
+    locationRef.current = location;
 
     // Active holiday + merged config with overlay applied. `tvConfig`
     // is what we read directly; `effectiveConfig` is what the rest of
@@ -541,6 +590,7 @@ function MenuDisplayInner({ tvId = 'webster' }) {
             // Legacy normalized names + canonical names + guid: keys
             // (zones linked to POS items match by guid or exact name).
             const nextSet = soldOutKeys(items);
+            listenerSixedRef.current = nextSet;
             setSixed(nextSet);
             saveCachedSixed(tvId, nextSet);
             setSixedUpdatedAt(new Date());
@@ -566,6 +616,47 @@ function MenuDisplayInner({ tvId = 'webster' }) {
             window.removeEventListener('offline', off);
         };
     }, []);
+    // Auto-refresh after an internet outage (Andrew 2026-12-17: "when
+    // internet is out and then it detects internet again ... refresh it").
+    // A store outage can leave the live listeners dead while the screen
+    // looks fine (missed SOLD OUTs + Reload TV presses). Probe the app
+    // server every 30 s (and right away on the browser's 'online' event);
+    // after ≥ 2 failed probes, the first good one reloads the page so every
+    // connection is rebuilt. ≤ 1 such reload per 5 min (state kept in
+    // sessionStorage so it survives the reload itself). Real TVs only.
+    useEffect(() => {
+        if (typeof window === 'undefined' || !tvId || NO_IMPERSONATE) return undefined;
+        const KEY = 'ddmau:tv_outage_probe';
+        let alive = true;
+        let busy = false;
+        const read = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || '{}'); } catch { return {}; } };
+        const write = (st) => { try { sessionStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } };
+        const probe = async () => {
+            if (busy) return;
+            busy = true;
+            let ok = false;
+            try {
+                const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const t = setTimeout(() => ctl?.abort(), 8_000);
+                const res = await fetch(`/version.json?probe=${Date.now()}`, { cache: 'no-store', signal: ctl?.signal });
+                clearTimeout(t);
+                ok = !!res && res.ok;
+            } catch { ok = false; }
+            busy = false;
+            if (!alive) return;
+            const { state, reload } = outageProbeStep(read(), ok);
+            write(state);
+            if (reload) {
+                console.warn('internet back after outage — reloading TV', tvId);
+                setTimeout(() => { try { window.location.reload(); } catch { /* ignore */ } }, 15_000);
+            }
+        };
+        const id = setInterval(probe, 30_000);
+        const onOnline = () => { probe(); };
+        window.addEventListener('online', onOnline);
+        return () => { alive = false; clearInterval(id); window.removeEventListener('online', onOnline); };
+    }, [tvId]);
+
     // Last moment we KNEW we were online (navigator.onLine true) — lets the
     // badge show a real "offline for X min" duration when it does go down.
     const [lastOnlineAt, setLastOnlineAt] = useState(() => Date.now());

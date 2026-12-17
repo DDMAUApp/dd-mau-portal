@@ -100,6 +100,7 @@ export default function HitZoneEditor({
         pos: true,
         category: `Toast ${p.stores.map(st => STORE_TAG[st] || st).join('+')}`,
         nameEn: p.name,
+        guids: p.guids,
         label: `toast ${p.name}`,
     })), [posItems]);
 
@@ -205,7 +206,7 @@ export default function HitZoneEditor({
         setZones(prev => prev.map((z, i) => {
             if (i !== idx) return z;
             const { soldOutWhen: _dropped, ...rest } = z;
-            if (item.pos) return zoneFromPosPick(rest, item.nameEn);
+            if (item.pos) return zoneFromPosPick(rest, item.nameEn, item.guids);
             return { ...rest, itemName: item.nameEn, category: item.category };
         }));
         setPickerForZoneIdx(null);

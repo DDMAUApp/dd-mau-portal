@@ -104,8 +104,9 @@ export function mergePosItems(byStore) {
             const name = String(it?.name || '').trim();
             const key = canonName(name);
             if (!key) continue;
-            const cur = out.get(key) || { name, stores: [] };
+            const cur = out.get(key) || { name, stores: [], guids: [] };
             if (!cur.stores.includes(store)) cur.stores.push(store);
+            if (it.guid && !cur.guids.includes(String(it.guid))) cur.guids.push(String(it.guid));
             out.set(key, cur);
         }
     }
@@ -113,6 +114,14 @@ export function mergePosItems(byStore) {
 }
 
 // The zone a POS pick produces: SOLD OUT when that exact POS item is 86'd.
-export function zoneFromPosPick(zone, name) {
-    return { ...zone, itemName: name, category: 'POS', soldOutWhen: [{ all: [name] }] };
+// Andrew: "would it be easier to match the number" — each store's POS item
+// id (guid) is stored with the name, one group per store. refIsOut matches
+// the guid first, so a later rename in the POS keeps working; the name is
+// the fallback (e.g. an item deleted and re-created with a new id).
+export function zoneFromPosPick(zone, name, guids = []) {
+    const ids = (Array.isArray(guids) ? guids : []).filter(Boolean);
+    const soldOutWhen = ids.length
+        ? ids.map(guid => ({ all: [{ name, guid: String(guid) }] }))
+        : [{ all: [name] }];
+    return { ...zone, itemName: name, category: 'POS', soldOutWhen };
 }

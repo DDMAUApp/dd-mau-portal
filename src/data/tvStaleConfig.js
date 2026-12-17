@@ -37,3 +37,58 @@ export function mayReloadForStale(lastReloadAt, now = Date.now()) {
     const last = Number(lastReloadAt) || 0;
     return !last || (now - last) >= STALE_RELOAD_GAP_MS;
 }
+
+// ── Outage recovery (2026-12-17) ────────────────────────────────────────
+// Andrew: "how can we refresh when there is an outage? i pressed reload tv
+// and it didnt do it". After a store internet outage a TV's live listeners
+// can die while its heartbeat writes keep working — it then misses the
+// Reload TV button (reloadRequestedAt rides the dead config listener) AND
+// new SOLD OUT items (the 86 listener). The 3-minute server check now also
+// compares those two things.
+
+// reloadRequestedAt → whole-second ms (same rounding as the live handler,
+// so cached vs live stamps never look different).
+export function reloadStampMs(ts) {
+    if (!ts) return 0;
+    if (typeof ts.toMillis === 'function') return Math.floor(ts.toMillis() / 1000) * 1000;
+    if (typeof ts.seconds === 'number') return Math.floor(ts.seconds) * 1000;
+    return 0;
+}
+
+// True when the server carries a Reload TV press newer than the one this
+// page has already seen (baseline undefined = page hasn't baselined yet →
+// never reload on that).
+export function serverWantsReload(seenMs, serverTs) {
+    if (seenMs === undefined || seenMs === null) return false;
+    return reloadStampMs(serverTs) > Number(seenMs || 0);
+}
+
+// Do two sold-out key Sets differ?
+export function sixedDiffers(a, b) {
+    const A = a instanceof Set ? a : new Set();
+    const B = b instanceof Set ? b : new Set();
+    if (A.size !== B.size) return true;
+    for (const k of A) if (!B.has(k)) return true;
+    return false;
+}
+
+// ── Auto-refresh after an internet outage (2026-12-17) ─────────────────
+// Andrew: "when internet is out and then it detects internet again ... an
+// automatic program that will refresh it". The TV probes the app server
+// every 30 s. After an outage (≥ OUTAGE_MIN_FAILS failed probes in a row)
+// the first successful probe asks for a reload, so every live connection
+// is rebuilt fresh. One reload per OUTAGE_RELOAD_GAP_MS keeps a flapping
+// connection from blinking the screen over and over.
+export const OUTAGE_MIN_FAILS = 2;
+export const OUTAGE_RELOAD_GAP_MS = 5 * 60 * 1000;
+
+// state: { fails, lastReloadAt } → returns { state, reload }
+export function outageProbeStep(state, ok, now = Date.now()) {
+    const fails = Number(state?.fails) || 0;
+    const lastReloadAt = Number(state?.lastReloadAt) || 0;
+    if (!ok) return { state: { fails: fails + 1, lastReloadAt }, reload: false };
+    const wasOut = fails >= OUTAGE_MIN_FAILS;
+    const allowed = !lastReloadAt || (now - lastReloadAt) >= OUTAGE_RELOAD_GAP_MS;
+    if (wasOut && allowed) return { state: { fails: 0, lastReloadAt: now }, reload: true };
+    return { state: { fails: 0, lastReloadAt }, reload: false };
+}
