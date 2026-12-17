@@ -115,6 +115,7 @@ try {
 const smsHelpers = require("./sms");
 const { chatPushGrouping } = require("./pushGrouping");
 const chatAudience = require("./chatAudience");
+const documentsLinkWatch = require("./documentsLinkWatch");
 const { safePushLink, clampText } = require("./pushSafety");
 const {
     renderSmsTemplate,
@@ -6799,6 +6800,70 @@ exports.emptyDeliveredInventoryCarts = onSchedule(
 // that stamps serverFanout. Old clients never stamp → CF no-ops →
 // their client-side fan-out still runs. No gap, no doubles.
 // ═══════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════
+// watchDocumentsLinks (2026-12-17, Andrew: "as soon as a document page loses its
+// staff it lets us know right away. never guess"). When a roster change makes an
+// approved Documents match stop holding (staff removed, renamed, or their id reused),
+// the owners get a push right away and the hire is stamped documentsLink.brokenAt.
+// Nothing is re-matched here: the staff member sees nothing until an owner approves
+// the match again in Documents → Match staff.
+// ═══════════════════════════════════════════════════════════════════
+exports.watchDocumentsLinks = onDocumentWritten(
+    { document: "config/staff", region: "us-central1", maxInstances: 1 },
+    async (event) => {
+        const before = event.data?.before?.exists ? (event.data.before.data() || {}).list : null;
+        const after = event.data?.after?.exists ? (event.data.after.data() || {}).list : null;
+        // A missing/empty roster is a bad write, not everyone leaving — never alert on it.
+        if (!Array.isArray(before) || !Array.isArray(after) || after.length === 0) return;
+        if (documentsLinkWatch.idNameSignature(before) === documentsLinkWatch.idNameSignature(after)) return;
+        const snap = await db.collection("onboarding_hires").get();
+        const hires = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const broken = documentsLinkWatch.brokenLinks(hires, before, after);
+        if (!broken.length) return;
+        const owners = after.filter((s, i, arr) => s && s.name && (s.id === 40 || s.id === 41)
+            && arr.findIndex((o) => o && o.name === s.name) === i);
+        const nowIso = new Date().toISOString();
+        for (const b of broken) {
+            try {
+                const batch = db.batch();
+                batch.update(db.doc(`onboarding_hires/${b.hireId}`), {
+                    "documentsLink.brokenAt": nowIso,
+                    "documentsLink.brokenReason": b.reason,
+                    "documentsLink.brokenNowName": b.nowName,
+                });
+                batch.set(db.collection("onboarding_audits").doc(), {
+                    action: "documents_link_broken", hireId: b.hireId, staffId: b.staffId,
+                    staffName: b.staffName, nowName: b.nowName, reason: b.reason,
+                    createdAt: FieldValue.serverTimestamp(),
+                });
+                const en = documentsLinkWatch.alertText(b, false);
+                const es = documentsLinkWatch.alertText(b, true);
+                for (const o of owners) {
+                    const isEs = o.preferredLanguage === "es";
+                    batch.set(db.collection("notifications").doc(), {
+                        forStaff: o.name,
+                        type: "documents_link_broken",
+                        title: isEs ? es.title : en.title,
+                        body: isEs ? es.body : en.body,
+                        titleEn: en.title, titleEs: es.title, bodyEn: en.body, bodyEs: es.body,
+                        link: "/documents",
+                        deepLink: "documents",
+                        tag: `documents_link_broken:${b.hireId}`,
+                        createdAt: FieldValue.serverTimestamp(),
+                        read: false,
+                        createdBy: "watchDocumentsLinks",
+                        hireId: b.hireId,
+                    });
+                }
+                await batch.commit();
+                logger.info("watchDocumentsLinks: match broke", { hireId: b.hireId, reason: b.reason });
+            } catch (e) {
+                logger.error("watchDocumentsLinks: could not record a broken match", { hireId: b.hireId, err: e?.message });
+            }
+        }
+    }
+);
+
 // ═══════════════════════════════════════════════════════════════════
 // CHAT AUDIENCE SYNC — 2026-12-09 chat audit (Andrew: "make sure all staff
 // see the chats that are meant for them").

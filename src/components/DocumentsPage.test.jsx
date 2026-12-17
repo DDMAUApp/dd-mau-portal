@@ -144,8 +144,32 @@ describe('Documents privacy', () => {
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Match staff' })); });
         const select = screen.getByLabelText(/Onboarding record for Ana Ruiz/);
         expect(select.value).toBe('');
-        expect(screen.getByRole('button', { name: 'Confirm' }).disabled).toBe(true);
+        expect(screen.getByRole('button', { name: 'Approve' }).disabled).toBe(true);
         expect(screen.getByRole('option', { name: /^Ana Ruiz.*\(taken\)/ }).disabled).toBe(true);
+    });
+    it('a likely record is only suggested, never picked for you', async () => {
+        const cara = { id: 30, name: 'Cara Diaz' };
+        render(<DocumentsPage staffRecord={ana} staffList={[ana, ben, cara]} isAdmin />);
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Match staff' })); });
+        expect(screen.getByLabelText(/Onboarding record for Cara Diaz/).value).toBe('');
+        expect(screen.getByText(/Possible record/)).toBeTruthy();
+    });
+    it('a match that stopped holding is flagged and needs approving again', async () => {
+        const renamed = { id: 7, name: 'Ana Ruiz Soto' };
+        render(<DocumentsPage staffRecord={ben} staffList={[renamed, ben]} isAdmin />);
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Match staff' })); });
+        expect(screen.getByText(/1 match needs your OK/)).toBeTruthy();
+        expect(screen.getByText(/now shows as Ana Ruiz Soto/)).toBeTruthy();
+        expect(h.updates).toHaveLength(0);
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Approve again/ })); });
+        expect(h.updates.at(-1)).toMatchObject({ path: 'onboarding_hires/hire-ana', patch: { documentsLink: { staffId: 7, staffName: 'Ana Ruiz Soto' } } });
+    });
+    it('a match for someone removed from staff can be cleared', async () => {
+        render(<DocumentsPage staffRecord={ben} staffList={[ben]} isAdmin />);
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Match staff' })); });
+        expect(screen.getByText(/no longer on staff/)).toBeTruthy();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove match' })); });
+        expect(h.updates.at(-1)).toEqual({ path: 'onboarding_hires/hire-ana', patch: { documentsLink: 'DELETE' } });
     });
     it('only an admin gets the match list', () => {
         render(<DocumentsPage staffRecord={ana} />);

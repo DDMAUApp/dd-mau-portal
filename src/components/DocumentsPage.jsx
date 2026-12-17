@@ -11,7 +11,7 @@ import { db, storage } from '../firebase';
 import { docsForHire, DOC_STATUS, DOC_STATUS_META } from '../data/onboarding';
 import { verifyPortalPassword, hashPortalPassword } from '../data/onboardingAuth';
 import {
-    pickLinkedHire, classifyDocFiles, canUpdateDoc, resubmitPatch, hasEarlierVersion, isUploadDoc, passwordMode,
+    pickLinkedHire, linkHolds, classifyDocFiles, canUpdateDoc, resubmitPatch, hasEarlierVersion, isUploadDoc, passwordMode,
     nextTryState, suggestHire, olderVersionLabel, PASSWORD_SETUP_MS,
 } from '../data/staffDocuments';
 import { TEST_MODE } from '../data/testMode';
@@ -367,15 +367,42 @@ function MatchList({ staffList, confirmedBy, isEs }) {
     }, tx(`${person.name} can make a password for the next 24 hours.`, `${person.name} puede crear una contraseña durante 24 horas.`));
 
     const linkedCount = staff.filter(p => pickLinkedHire(hires, p)).length;
+    // Approved matches that no longer hold for anyone on staff (removed, renamed, id
+    // reused). Nothing fixes these on its own; an owner approves again or removes.
+    const broken = hires.filter(h => h.documentsLink && !staff.some(p => linkHolds(h, p)));
+    const reasonOf = (h) => {
+        const now = staff.find(p => String(p.id) === String(h.documentsLink.staffId));
+        return now
+            ? tx(`Was approved for ${h.documentsLink.staffName}. That staff number now shows as ${now.name}.`, `Aprobado para ${h.documentsLink.staffName}. Ese número ahora aparece como ${now.name}.`)
+            : tx(`Was approved for ${h.documentsLink.staffName}, who is no longer on staff.`, `Aprobado para ${h.documentsLink.staffName}, que ya no está en el personal.`);
+    };
     return (
         <div className="space-y-2">
-            <p className="text-sm text-gray-700">{tx(`${linkedCount} of ${staff.length} confirmed. Nobody sees a document until their pair is confirmed here.`, `${linkedCount} de ${staff.length} confirmados. Nadie ve un documento hasta confirmar su pareja aquí.`)}</p>
+            {broken.length > 0 && (
+                <div className="rounded-xl border-2 border-red-300 bg-red-50 p-3 space-y-2" role="alert">
+                    <p className="font-bold text-sm text-red-800">{tx(`⚠️ ${broken.length} match${broken.length === 1 ? '' : 'es'} need${broken.length === 1 ? 's' : ''} your OK`, `⚠️ ${broken.length} pareja(s) necesitan tu aprobación`)}</p>
+                    <p className="text-xs text-red-800">{tx('Nobody can see these documents until you approve the match again (below, on the person) or remove it.', 'Nadie puede ver estos documentos hasta que apruebes la pareja otra vez (abajo, en la persona) o la quites.')}</p>
+                    {broken.map(h => (
+                        <div key={h.id} className="bg-white rounded-lg border border-red-200 p-2">
+                            <p className="text-xs font-bold">{labelOf(h)}</p>
+                            <p className="text-xs text-gray-700">{reasonOf(h)}</p>
+                            <button disabled={busy === h.id} onClick={() => run(h.id, async () => {
+                                await updateDoc(doc(db, 'onboarding_hires', h.id), { documentsLink: deleteField() });
+                                audit('documents_link_removed', { hireId: h.id, staffId: h.documentsLink.staffId, by: confirmedBy, reason: 'broken' });
+                            })} className="mt-1 px-3 py-1.5 rounded-lg bg-gray-200 text-xs font-bold">{tx('Remove match', 'Quitar pareja')}</button>
+                        </div>
+                    ))}
+                </div>
+            )}
+            <p className="text-sm text-gray-700">{tx(`${linkedCount} of ${staff.length} approved. Nobody sees a document until you approve their match here. Nothing is matched automatically.`, `${linkedCount} de ${staff.length} aprobados. Nadie ve un documento hasta que apruebes su pareja aquí. Nada se empareja solo.`)}</p>
             {staff.map((person) => {
                 const claims = hires.filter(h => String(h.documentsLink?.staffId) === String(person.id));
                 const linked = pickLinkedHire(hires, person);
                 const stale = !linked && claims.length > 0;
                 const suggestion = linked ? null : suggestHire(person, hires);
-                const chosenId = picked[person.id] ?? suggestion?.hire?.id ?? '';
+                // Never pre-picked: the owner chooses the record every time.
+                const chosenId = picked[person.id] ?? '';
+                const oldClaim = stale && claims.length === 1 ? claims[0] : null;
                 const found = hires.find(h => h.id === chosenId);
                 const chosen = found && (!found.documentsLink || String(found.documentsLink.staffId) === String(person.id)) ? found : null;
                 return (
@@ -391,8 +418,17 @@ function MatchList({ staffList, confirmedBy, isEs }) {
                             </>
                         ) : (
                             <>
-                                {stale && <p className="text-xs font-bold text-red-700 mt-0.5">{tx('Link no longer matches (name changed or two records). Confirm again.', 'El enlace ya no coincide. Confirma de nuevo.')}</p>}
-                                {suggestion?.several && <p className="text-xs font-bold text-amber-700 mt-0.5">{tx('More than one record has this name. Check the date.', 'Hay más de un registro con este nombre. Revisa la fecha.')}</p>}
+                                {stale && <p className="text-xs font-bold text-red-700 mt-0.5">{tx('Their match stopped holding (name changed, or two records). Approve again only if it is really them.', 'Su pareja dejó de valer (cambió el nombre o hay dos registros). Aprueba otra vez solo si de verdad es esa persona.')}</p>}
+                                {oldClaim && (
+                                    <button disabled={busy === person.id} onClick={() => confirm(person, oldClaim)} className="mt-1 w-full text-left px-3 py-2 rounded-lg bg-amber-100 border border-amber-300 text-xs font-bold">
+                                        {tx(`Approve again: ${labelOf(oldClaim)}`, `Aprobar otra vez: ${labelOf(oldClaim)}`)}
+                                    </button>
+                                )}
+                                {suggestion && !oldClaim && (
+                                    <p className="text-xs text-gray-600 mt-0.5">{tx('Possible record (check before approving): ', 'Posible registro (revisa antes de aprobar): ')}<b>{labelOf(suggestion.hire)}</b>
+                                        {suggestion.several && <span className="text-amber-700 font-bold">{tx(' · more than one has this name, check the date', ' · hay más de uno con este nombre, revisa la fecha')}</span>}
+                                    </p>
+                                )}
                                 <div className="flex gap-2 mt-2">
                                     <select value={chosenId} aria-label={tx(`Onboarding record for ${person.name}`, `Registro de ${person.name}`)} onChange={e => setPicked(p => ({ ...p, [person.id]: e.target.value }))} className="flex-1 min-w-0 px-2 py-2 border border-gray-300 rounded-lg text-xs bg-white">
                                         <option value="">{tx('No match', 'Sin pareja')}</option>
@@ -401,7 +437,7 @@ function MatchList({ staffList, confirmedBy, isEs }) {
                                             return <option key={h.id} value={h.id} disabled={!!taken}>{labelOf(h)}{taken ? tx(' (taken)', ' (ocupado)') : ''}</option>;
                                         })}
                                     </select>
-                                    <button disabled={!chosen || busy === person.id} onClick={() => confirm(person, chosen)} className="px-3 py-2 rounded-lg bg-dd-green text-white text-xs font-bold disabled:opacity-40">{tx('Confirm', 'Confirmar')}</button>
+                                    <button disabled={!chosen || busy === person.id} onClick={() => confirm(person, chosen)} className="px-3 py-2 rounded-lg bg-dd-green text-white text-xs font-bold disabled:opacity-40">{tx('Approve', 'Aprobar')}</button>
                                 </div>
                             </>
                         )}
