@@ -89,3 +89,30 @@ export function soldOutCount(sixed) {
     for (const k of sixed) if (k.startsWith(GUID_PREFIX)) guids += 1;
     return guids || sixed.size;
 }
+
+// ── POS item list for the TV sold-out picker (2026-12-17) ──────────────
+// Andrew: "if i add a new item make sure it shows on the list to match".
+// The scraper publishes each store's full POS item list to
+// ops/pos_items_{loc} ({items:[{guid,name}]}). Merge the stores into one
+// picker list keyed by canonName, remembering which stores carry each name.
+// Linking a zone by NAME (not guid) makes the same zone work at both stores:
+// each TV checks its own store's 86 list.
+export function mergePosItems(byStore) {
+    const out = new Map();
+    for (const [store, doc] of Object.entries(byStore || {})) {
+        for (const it of (Array.isArray(doc?.items) ? doc.items : [])) {
+            const name = String(it?.name || '').trim();
+            const key = canonName(name);
+            if (!key) continue;
+            const cur = out.get(key) || { name, stores: [] };
+            if (!cur.stores.includes(store)) cur.stores.push(store);
+            out.set(key, cur);
+        }
+    }
+    return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// The zone a POS pick produces: SOLD OUT when that exact POS item is 86'd.
+export function zoneFromPosPick(zone, name) {
+    return { ...zone, itemName: name, category: 'POS', soldOutWhen: [{ all: [name] }] };
+}

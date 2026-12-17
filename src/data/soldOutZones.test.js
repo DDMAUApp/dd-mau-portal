@@ -90,3 +90,24 @@ describe('soldOutCount', () => {
         expect(soldOutCount(new Set())).toBe(0);
     });
 });
+
+describe('mergePosItems / zoneFromPosPick', () => {
+    it('merges both stores by name, keeps store tags, sorts', async () => {
+        const { mergePosItems } = await import('./soldOutZones');
+        const m = mergePosItems({
+            webster: { items: [{ guid: 'a', name: 'Vegan Cheese Rolls (2)' }, { guid: 'b', name: 'Pho' }] },
+            maryland: { items: [{ guid: 'c', name: '*NEW* Pho' }, { guid: 'd', name: 'Flan' }] },
+            broken: null,
+        });
+        expect(m.map((x) => [x.name, x.stores.join(',')])).toEqual([
+            ['Flan', 'maryland'], ['Pho', 'webster,maryland'], ['Vegan Cheese Rolls (2)', 'webster'],
+        ]);
+    });
+    it('a POS pick goes SOLD OUT only when that item is on the 86 list', async () => {
+        const { zoneFromPosPick, zoneIsSoldOut, soldOutKeys } = await import('./soldOutZones');
+        const z = zoneFromPosPick({ x: 0.1, y: 0.1, width: 0.1, height: 0.1, page: 0 }, 'Vegan Cheese Rolls (2)');
+        expect(z.category).toBe('POS');
+        expect(zoneIsSoldOut(z, soldOutKeys([{ name: 'Vegan Cheese Rolls (2)', status: 'OUT_OF_STOCK' }]))).toBe(true);
+        expect(zoneIsSoldOut(z, soldOutKeys([{ name: 'Veggie Egg Rolls (2)', status: 'OUT_OF_STOCK' }]))).toBe(false);
+    });
+});

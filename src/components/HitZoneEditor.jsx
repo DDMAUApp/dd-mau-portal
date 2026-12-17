@@ -22,6 +22,14 @@ import { useMenuConfigLegacy } from '../data/menuConfig';
 import { bakePriceOverlaysIntoImage } from '../data/menuImageUpload';
 import { toast } from '../toast';
 import ModalPortal from './ModalPortal';
+import { db } from '../firebase';
+import { doc, getDoc as _fsGetDoc } from 'firebase/firestore';
+import { watchdogRead } from '../data/firestoreRevive';
+import { mergePosItems, zoneFromPosPick } from '../data/soldOutZones';
+
+const getDoc = (...a) => watchdogRead(_fsGetDoc(...a));
+const POS_STORES = ['webster', 'maryland'];
+const STORE_TAG = { webster: 'W', maryland: 'M' };
 
 // Default hit zone size when admin single-clicks (fraction of image):
 // 14% wide × 4% tall — close to a typical menu item row.
@@ -74,12 +82,34 @@ export default function HitZoneEditor({
         return out;
     }, [liveMenu]);
 
+    // Every POS (Toast) item at both stores, published by the scraper to
+    // ops/pos_items_{loc} (Andrew 2026-12-17: "if i add a new item make sure
+    // it shows on the list to match"). New Toast items show up here within
+    // ~30 min, no app menu edit needed. Picking one links the box to that
+    // exact POS item, so SOLD OUT follows each store's own 86 list.
+    const [posItems, setPosItems] = useState([]);
+    useEffect(() => {
+        let alive = true;
+        Promise.all(POS_STORES.map(loc => getDoc(doc(db, 'ops', `pos_items_${loc}`))
+            .then(snap => [loc, snap.exists() ? snap.data() : null])
+            .catch(() => [loc, null])))
+            .then(pairs => { if (alive) setPosItems(mergePosItems(Object.fromEntries(pairs))); });
+        return () => { alive = false; };
+    }, []);
+    const posOptions = useMemo(() => posItems.map(p => ({
+        pos: true,
+        category: `Toast ${p.stores.map(st => STORE_TAG[st] || st).join('+')}`,
+        nameEn: p.name,
+        label: `toast ${p.name}`,
+    })), [posItems]);
+
     const filteredOptions = useMemo(() => {
         const q = pickerFilter.trim().toLowerCase();
-        if (!q) return menuItemOptions;
-        return menuItemOptions.filter(o =>
+        const all = [...posOptions, ...menuItemOptions];
+        if (!q) return all;
+        return all.filter(o =>
             o.label.toLowerCase().includes(q));
-    }, [pickerFilter, menuItemOptions]);
+    }, [pickerFilter, menuItemOptions, posOptions]);
 
     const pageZones = zones.filter(z => (z.page ?? 0) === page);
 
@@ -175,6 +205,7 @@ export default function HitZoneEditor({
         setZones(prev => prev.map((z, i) => {
             if (i !== idx) return z;
             const { soldOutWhen: _dropped, ...rest } = z;
+            if (item.pos) return zoneFromPosPick(rest, item.nameEn);
             return { ...rest, itemName: item.nameEn, category: item.category };
         }));
         setPickerForZoneIdx(null);
@@ -510,11 +541,11 @@ export default function HitZoneEditor({
                             </button>
                         </div>
                         <div className="max-h-32 overflow-y-auto grid grid-cols-3 gap-1">
-                            {filteredOptions.slice(0, 60).map((opt, i) => (
+                            {filteredOptions.slice(0, pickerFilter.trim() ? 120 : 60).map((opt, i) => (
                                 <button key={`${opt.category}-${opt.nameEn}-${i}`}
                                     onClick={() => setZoneItem(pickerForZoneIdx, opt)}
                                     className="text-left px-2 py-1 rounded text-[11px] font-bold text-amber-900 hover:bg-amber-200 border border-amber-200 bg-white truncate">
-                                    <span className="text-amber-600 text-[9px] uppercase tracking-wider mr-1">{opt.category}</span>
+                                    <span className={`${opt.pos ? 'text-sky-700' : 'text-amber-600'} text-[9px] uppercase tracking-wider mr-1`}>{opt.category}</span>
                                     {opt.nameEn}
                                 </button>
                             ))}

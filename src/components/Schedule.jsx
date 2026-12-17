@@ -84,10 +84,11 @@ import {
     Search, User, Users, Megaphone, Plus, MoreHorizontal, Bell,
     Hourglass, RefreshCw,
     // More-menu items
-    Printer, Calendar, Copy, Repeat, Ban, Undo2, UserMinus, Trash2,
+    Printer, Calendar, Copy, Repeat, Ban, Undo2, UserMinus, Trash2, FileSpreadsheet,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import { printViaNative, downloadFile } from '../capacitor-bridge';
+import { planScheduleExport, scheduleExportFileName, writeScheduleXlsx } from '../data/scheduleExport';
 import { showLocalNotification } from '../data/localNotification';
 import ConfirmModal from './ConfirmModal';
 import OfferShiftModal from './OfferShiftModal';
@@ -503,6 +504,7 @@ export default function Schedule({ staffName, language, storeLocation, staffList
     // Single-person filter — when set, every view scopes to ONE staff member.
     // Cleared with the "Show all" button.
     const [personFilter, setPersonFilter] = useState(null);
+    const [exportingXlsx, setExportingXlsx] = useState(false); // Excel export in flight
     // Multi-shift select — shift+click any cube to add it to the selection,
     // then act on all selected at once via the floating bulk-action bar.
     // Stored as a Set of shift ids so add/remove is O(1).
@@ -5553,6 +5555,53 @@ ${dayBlocks}
     // Phase 4: each scheduled shift becomes a VEVENT. Filtered same as the view
     // (location + side + person filter). Imports cleanly into Apple Calendar,
     // Google Calendar, Outlook. No server needed.
+    // ── Excel export (Andrew 2026-12-17) ──
+    // Same shifts the printable week shows (visibleShifts: drafts only for
+    // editors, current side/store, person filter), as an .xlsx with a week
+    // grid tab and a one-row-per-shift tab.
+    const handleExportExcel = async () => {
+        if (exportingXlsx) return;
+        const dayLabels = isEn ? DAYS_EN : DAYS_ES;
+        const days = [0, 1, 2, 3, 4, 5, 6].map(i => {
+            const d = addDays(weekStart, i);
+            return { date: toDateStr(d), label: `${dayLabels[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}` };
+        });
+        const plan = planScheduleExport({
+            days,
+            staffRows: staffSummary.map(s => ({ name: s.name, role: s.role, shiftLead: s.shiftLead === true })),
+            shifts: visibleShifts,
+            isOff: (name, d) => isStaffOffOn(name, d),
+            isClosed: (d) => dateClosed(d),
+            personFilter,
+        });
+        if (plan.list.length === 0) {
+            toast(tx('No shifts this week to export.', 'No hay turnos esta semana para exportar.'));
+            return;
+        }
+        const locLabel = LOCATION_LABELS[storeLocation] || storeLocation;
+        const sideLabel = side === 'boh' ? 'Back of House' : 'Front of House';
+        const first = addDays(weekStart, 0), last = addDays(weekStart, 6);
+        const range = `${first.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${last.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
+        setExportingXlsx(true);
+        try {
+            const blob = await writeScheduleXlsx(plan, {
+                title: `DD Mau ${locLabel} — ${sideLabel}${personFilter ? ` — ${personFilter}` : ''} — ${range}`,
+                subtitle: `Exported ${new Date().toLocaleString()}${plan.grid.some(r => r.hasDraft) ? ' · includes DRAFT shifts (not published yet)' : ''}`,
+            });
+            const res = await downloadFile({
+                data: blob,
+                fileName: scheduleExportFileName({ locLabel, side, weekStart: days[0].date, personFilter }),
+                mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            });
+            if (res && res.ok === false) throw new Error(res.error || 'save failed');
+        } catch (e) {
+            console.warn('[schedule] Excel export failed:', e?.message);
+            toast(tx('Could not export to Excel. Try again.', 'No se pudo exportar a Excel. Intenta de nuevo.'));
+        } finally {
+            setExportingXlsx(false);
+        }
+    };
+
     const handleExportIcs = async () => {
         const events = visibleShifts.filter(s => s.published !== false); // skip drafts
         if (events.length === 0) {
@@ -7555,6 +7604,14 @@ ${dayBlocks}
                                             <Calendar size={12} strokeWidth={2.25} aria-hidden="true" />
                                         </span>
                                         {tx('Export iCal', 'Exportar iCal')}
+                                    </button>
+                                    <button onClick={() => { setShowMoreActions(false); handleExportExcel(); }}
+                                        disabled={exportingXlsx}
+                                        className="w-full text-left px-2 py-1.5 rounded-md hover:bg-dd-bg flex items-center gap-2 text-sm text-dd-text disabled:opacity-50">
+                                        <span className="w-6 h-6 rounded-md bg-dd-sage-50 text-dd-green-700 flex items-center justify-center shrink-0">
+                                            <FileSpreadsheet size={12} strokeWidth={2.25} aria-hidden="true" />
+                                        </span>
+                                        {exportingXlsx ? tx('Exporting…', 'Exportando…') : tx('Export to Excel', 'Exportar a Excel')}
                                     </button>
                                 </div>
                                 {/* MY ACTIONS */}
