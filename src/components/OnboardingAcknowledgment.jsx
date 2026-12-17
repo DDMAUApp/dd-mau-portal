@@ -19,7 +19,8 @@
 
 import { useState, useEffect } from 'react';
 import { db, storage } from '../firebase';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { nameOnFile, needsLegalNameEntry, cleanName, isFullName, signatureMatches, withinTime } from '../data/onboardingSignature';
 import { ref as sref, uploadBytes } from 'firebase/storage';
 import { DEFAULT_POLICIES } from '../data/onboardingPolicies';
 
@@ -77,9 +78,11 @@ export default function OnboardingAcknowledgment({
         return () => { alive = false; };
     }, [docDef.policyKey, isEs]);
 
-    const legalName = hire?.personal?.legalName || hire?.name || '';
-    const sigOk = typedSignature.trim().toLowerCase() === legalName.trim().toLowerCase() &&
-                  typedSignature.trim().length > 1;
+    // Only a first name on file → ask for the full legal name first.
+    const askName = needsLegalNameEntry(hire);
+    const [enteredName, setEnteredName] = useState(() => (askName ? nameOnFile(hire) : ''));
+    const legalName = askName ? cleanName(enteredName) : nameOnFile(hire);
+    const sigOk = signatureMatches(typedSignature, legalName);
     const canSubmit = readConfirmed && understoodConfirmed && agreeConfirmed && sigOk && !submitting;
 
     const onAnyChange = () => {
@@ -179,12 +182,21 @@ export default function OnboardingAcknowledgment({
             const outBytes = await pdfDoc.save();
             const ts = Date.now();
             const path = `onboarding/${hireId}/${docDef.id}/signed_${ts}.pdf`;
-            await uploadBytes(sref(storage, path), new Blob([outBytes], { type: 'application/pdf' }), { contentType: 'application/pdf' });
+            await withinTime(uploadBytes(sref(storage, path), new Blob([outBytes], { type: 'application/pdf' }), { contentType: 'application/pdf' }), 90000, 'upload');
+            if (askName && !hire?.personal?.legalName) {
+                // Best effort: keep the full legal name the hire typed.
+                withinTime(updateDoc(doc(db, 'onboarding_hires', hireId), { 'personal.legalName': legalName }), 25000, 'save')
+                    .catch((e) => console.warn('legal name save failed', e?.message));
+            }
             onSubmitted?.();
             setShowSubmitted(true);
         } catch (e) {
             console.error('ack submit failed', e);
-            setErr(tx('Submit failed: ', 'Falló: ') + (e.message || e));
+            const slow = /timed out/.test(String(e?.message || ''));
+            setErr(slow
+                ? tx('Your connection is slow and this didn\'t finish saving. Check your internet and tap Submit again.',
+                     'Tu conexión está lenta y no se terminó de guardar. Revisa tu internet y toca Enviar otra vez.')
+                : tx('Submit failed: ', 'Falló: ') + (e.message || e));
         } finally {
             setSubmitting(false);
         }
@@ -275,6 +287,20 @@ export default function OnboardingAcknowledgment({
                         'Acepto seguir esta política como condición de mi empleo.')}
                 </span>
             </label>
+
+            {askName && (
+                <div>
+                    <label className="block text-[11px] font-bold uppercase text-gray-600 mb-1">
+                        {tx('Your full legal name (first and last)', 'Tu nombre legal completo (nombre y apellido)')}
+                    </label>
+                    <input value={enteredName} onChange={e => { setEnteredName(e.target.value); onAnyChange(); }}
+                        maxLength={80} autoComplete="name"
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:border-dd-green focus:outline-none focus:ring-2 focus:ring-dd-green/30" />
+                    {enteredName && !isFullName(enteredName) && (
+                        <p className="text-[11px] text-amber-700 mt-1">{tx('Please add your last name.', 'Agrega tu apellido, por favor.')}</p>
+                    )}
+                </div>
+            )}
 
             <div>
                 <label className="block text-[11px] font-bold uppercase text-gray-600 mb-1">

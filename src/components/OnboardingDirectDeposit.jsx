@@ -24,6 +24,7 @@
 // admin compares its routing/account to what the hire typed.
 
 import { useState, useEffect } from 'react';
+import { nameOnFile, needsLegalNameEntry, cleanName, isFullName, signatureMatches, withinTime } from '../data/onboardingSignature';
 import { db, storage } from '../firebase';
 import { doc, updateDoc } from 'firebase/firestore';
 import { ref as sref, uploadBytes } from 'firebase/storage';
@@ -77,7 +78,11 @@ export default function OnboardingDirectDeposit({
         }
     }, [hire?.directDeposit]);
 
-    const legalName = hire?.personal?.legalName || hire?.name || '';
+    // Only a first name on file (forms-only invite, no Personal Info) → ask
+    // for the full legal name first; the signature must match that.
+    const askName = needsLegalNameEntry(hire);
+    const [enteredName, setEnteredName] = useState(() => (askName ? nameOnFile(hire) : ''));
+    const legalName = askName ? cleanName(enteredName) : nameOnFile(hire);
     const routingOk = isValidRoutingNumber(routingNumber);
     const accountOk = accountNumber.replace(/\D/g, '').length >= 4 &&
                       accountNumber.replace(/\D/g, '').length <= 17;
@@ -85,8 +90,7 @@ export default function OnboardingDirectDeposit({
     const partialOk = depositType === 'full' ||
                       (partialAmount && Number(partialAmount) > 0 &&
                        (partialUnit === 'dollar' || Number(partialAmount) <= 100));
-    const sigOk = typedSignature.trim().length > 1 &&
-                  typedSignature.trim().toLowerCase() === legalName.trim().toLowerCase();
+    const sigOk = signatureMatches(typedSignature, legalName);
     const canSubmit = bankName.trim().length > 1 && routingOk && accountOk &&
                       accountMatches && partialOk && authConfirmed && sigOk && !submitting;
 
@@ -158,14 +162,14 @@ export default function OnboardingDirectDeposit({
             const outBytes = await pdfDoc.save();
             const ts = Date.now();
             const path = `onboarding/${hireId}/direct_deposit/signed_${ts}.pdf`;
-            await uploadBytes(sref(storage, path), new Blob([outBytes], { type: 'application/pdf' }), { contentType: 'application/pdf' });
+            await withinTime(uploadBytes(sref(storage, path), new Blob([outBytes], { type: 'application/pdf' }), { contentType: 'application/pdf' }), 90000, 'upload');
 
             // 2. Save sanitized metadata on hire record so admin sees
             //    "Bank: BofA · ****1234" without the full account #
             //    sitting in Firestore.
             const digitsOnly = accountNumber.replace(/\D/g, '');
             const last4 = digitsOnly.slice(-4);
-            await updateDoc(doc(db, 'onboarding_hires', hireId), {
+            const ddFields = {
                 directDeposit: {
                     bankName: bankName.trim(),
                     accountType,
@@ -177,13 +181,20 @@ export default function OnboardingDirectDeposit({
                     signedAt: new Date().toISOString(),
                     storagePath: path,
                 },
-            });
+            };
+            // Keep the full legal name the hire typed, if none was on file.
+            if (askName && !hire?.personal?.legalName) ddFields['personal.legalName'] = legalName;
+            await withinTime(updateDoc(doc(db, 'onboarding_hires', hireId), ddFields), 25000, 'save');
 
             onSubmitted?.();
             setShowSubmitted(true);
         } catch (e) {
             console.error('direct deposit submit failed', e);
-            setErr(tx('Submit failed: ', 'Falló: ') + (e.message || e));
+            const slow = /timed out/.test(String(e?.message || ''));
+            setErr(slow
+                ? tx('Your connection is slow and this didn\'t finish saving. Check your internet and tap Submit again.',
+                     'Tu conexión está lenta y no se terminó de guardar. Revisa tu internet y toca Enviar otra vez.')
+                : tx('Submit failed: ', 'Falló: ') + (e.message || e));
         } finally {
             setSubmitting(false);
         }
@@ -384,6 +395,21 @@ export default function OnboardingDirectDeposit({
                     )}
                 </span>
             </label>
+
+            {askName && (
+                <div>
+                    <label className="block text-[11px] font-bold uppercase text-gray-600 mb-1">
+                        {tx('Your full legal name (first and last)', 'Tu nombre legal completo (nombre y apellido)')}
+                        <span className="text-red-500 ml-0.5">*</span>
+                    </label>
+                    <input value={enteredName} onChange={e => { setEnteredName(e.target.value); onAnyChange(); }}
+                        maxLength={80} autoComplete="name"
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:border-dd-green focus:outline-none focus:ring-2 focus:ring-dd-green/30" />
+                    {enteredName && !isFullName(enteredName) && (
+                        <p className="text-[11px] text-amber-700 mt-1">{tx('Please add your last name.', 'Agrega tu apellido, por favor.')}</p>
+                    )}
+                </div>
+            )}
 
             <div>
                 <label className="block text-[11px] font-bold uppercase text-gray-600 mb-1">
