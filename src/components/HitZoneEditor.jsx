@@ -50,6 +50,10 @@ export default function HitZoneEditor({
     const tx = (en, es) => (isEs ? es : en);
 
     const [page, setPage] = useState(0);
+    // Full-screen + zoom (Andrew 2026-12-17: "make the menu match for sold
+    // out a separate window so we can see each item better"). 1 = fit the
+    // screen; >1 = that many times the visible width (scroll to move).
+    const [zoom, setZoom] = useState(1);
     const [zones, setZones] = useState(initialZones);
     const [pickerForZoneIdx, setPickerForZoneIdx] = useState(null);
     const [pickerFilter, setPickerFilter] = useState('');
@@ -332,9 +336,8 @@ export default function HitZoneEditor({
 
     return (
         <ModalPortal>
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60"
-            onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-            <div className="bg-white rounded-2xl w-full max-w-5xl max-h-[95vh] flex flex-col overflow-hidden shadow-2xl">
+        <div className="fixed inset-0 z-50 flex bg-black/60">
+            <div className="bg-white w-full h-full flex flex-col overflow-hidden">
                 <header className="bg-sky-600 text-white px-4 py-3 flex items-center justify-between flex-shrink-0">
                     <div>
                         <div className="text-base font-black">
@@ -345,10 +348,19 @@ export default function HitZoneEditor({
                                 'Haz clic en cada item del menú → elige cuál es. Arrastra para una caja personalizada.')}
                         </div>
                     </div>
-                    <button onClick={onClose}
-                        className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 transition text-lg font-black">
-                        ✕
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider opacity-90 mr-1">{tx('Zoom', 'Zoom')}</span>
+                        {[1, 1.5, 2, 3].map(zv => (
+                            <button key={zv} onClick={() => setZoom(zv)}
+                                className={`px-2.5 py-1 rounded-md text-xs font-black transition ${zoom === zv ? 'bg-white text-sky-700' : 'bg-white/20 hover:bg-white/30'}`}>
+                                {zv === 1 ? tx('Fit', 'Ajustar') : `${zv}×`}
+                            </button>
+                        ))}
+                        <button onClick={onClose}
+                            className="ml-2 w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 transition text-lg font-black">
+                            ✕
+                        </button>
+                    </div>
                 </header>
 
                 {/* Page tabs (multi-page menus) */}
@@ -381,7 +393,7 @@ export default function HitZoneEditor({
 
                 {/* Image canvas */}
                 <div ref={containerRef}
-                    className="flex-1 overflow-auto p-4 bg-stone-200 flex items-start justify-center">
+                    className={`flex-1 overflow-auto p-4 bg-stone-200 flex items-start ${zoom === 1 ? 'justify-center' : 'justify-start'}`}>
                     {currentUrl ? (
                         <div className="relative inline-block bg-white shadow-lg select-none"
                             onMouseDown={onMouseDown}
@@ -393,8 +405,10 @@ export default function HitZoneEditor({
                                 src={currentUrl}
                                 alt={`menu page ${page + 1}`}
                                 draggable={false}
-                                className="block max-w-full"
-                                style={{ maxHeight: '70vh' }} />
+                                className={zoom === 1 ? 'block max-w-full' : 'block'}
+                                style={zoom === 1
+                                    ? { maxHeight: 'calc(100vh - 300px)' }
+                                    : { width: `${Math.round(((containerRef.current?.clientWidth || 1200) - 32) * zoom)}px`, maxWidth: 'none' }} />
 
                             {/* Existing zones on this page */}
                             {pageZones.map(zone => {
@@ -541,7 +555,7 @@ export default function HitZoneEditor({
                                 {tx('Cancel', 'Cancelar')}
                             </button>
                         </div>
-                        <div className="max-h-32 overflow-y-auto grid grid-cols-3 gap-1">
+                        <div className="max-h-48 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1">
                             {filteredOptions.slice(0, pickerFilter.trim() ? 120 : 60).map((opt, i) => (
                                 <button key={`${opt.category}-${opt.nameEn}-${i}`}
                                     onClick={() => setZoneItem(pickerForZoneIdx, opt)}
