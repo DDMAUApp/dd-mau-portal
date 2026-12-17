@@ -104,13 +104,42 @@ export function mergePosItems(byStore) {
             const name = String(it?.name || '').trim();
             const key = canonName(name);
             if (!key) continue;
-            const cur = out.get(key) || { name, stores: [], guids: [] };
+            const cur = out.get(key) || { name, stores: [], guids: [], numbers: {}, refs: [] };
             if (!cur.stores.includes(store)) cur.stores.push(store);
-            if (it.guid && !cur.guids.includes(String(it.guid))) cur.guids.push(String(it.guid));
+            if (it.guid && !cur.guids.includes(String(it.guid))) {
+                cur.guids.push(String(it.guid));
+                cur.refs.push({ guid: String(it.guid), ...(it.number ? { number: String(it.number) } : {}), store });
+            }
+            // POS item number (Toast's "Number"), per store — shown in the
+            // matcher so a new item can be found by the number on the POS.
+            if (it.number) {
+                const list = cur.numbers[store] || (cur.numbers[store] = []);
+                if (!list.includes(String(it.number))) list.push(String(it.number));
+            }
             out.set(key, cur);
         }
     }
     return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// For the matcher's list: which POS items (per store, with numbers) a
+// zone's SOLD OUT rule points at. Returns [{name, store, number, found}].
+export function zonePosLinks(zone, posItems) {
+    const byKey = new Map((Array.isArray(posItems) ? posItems : []).map(p => [canonName(p.name), p]));
+    const out = [];
+    for (const g of (Array.isArray(zone?.soldOutWhen) ? zone.soldOutWhen : [])) {
+        for (const ref of (Array.isArray(g?.all) ? g.all : [])) {
+            const name = typeof ref === 'string' ? ref : ref?.name;
+            const p = byKey.get(canonName(name));
+            out.push({
+                name,
+                found: !!p,
+                stores: p ? p.stores : [],
+                numbers: p ? p.numbers || {} : {},
+            });
+        }
+    }
+    return out;
 }
 
 // The zone a POS pick produces: SOLD OUT when that exact POS item is 86'd.
@@ -118,10 +147,15 @@ export function mergePosItems(byStore) {
 // id (guid) is stored with the name, one group per store. refIsOut matches
 // the guid first, so a later rename in the POS keeps working; the name is
 // the fallback (e.g. an item deleted and re-created with a new id).
+// `guids` entries may be plain guid strings or {guid, number} (the POS
+// item number is kept on the ref for display / other POS systems; matching
+// still uses guid, then name).
 export function zoneFromPosPick(zone, name, guids = []) {
-    const ids = (Array.isArray(guids) ? guids : []).filter(Boolean);
+    const ids = (Array.isArray(guids) ? guids : [])
+        .map(g => (g && typeof g === 'object') ? g : { guid: g })
+        .filter(g => g && g.guid);
     const soldOutWhen = ids.length
-        ? ids.map(guid => ({ all: [{ name, guid: String(guid) }] }))
+        ? ids.map(g => ({ all: [{ name, guid: String(g.guid), ...(g.number ? { number: String(g.number) } : {}) }] }))
         : [{ all: [name] }];
     return { ...zone, itemName: name, category: 'POS', soldOutWhen };
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { canonName, soldOutKeys, zoneIsSoldOut, normalizeName, soldOutCount } from './soldOutZones';
+import { canonName, soldOutKeys, zoneIsSoldOut, normalizeName, soldOutCount, mergePosItems as mergePosItemsTop, zoneFromPosPick as zoneFromPosPickTop, zonePosLinks } from './soldOutZones';
 
 const out = (name, guid) => ({ name, guid, status: 'OUT_OF_STOCK' });
 
@@ -121,5 +121,30 @@ describe('mergePosItems / zoneFromPosPick', () => {
         expect(zoneIsSoldOut(z, soldOutKeys([{ name: 'Cheesy Vegan Rolls', guid: 'm-guid', status: 'OUT_OF_STOCK' }]))).toBe(true);
         // Unrelated item: no.
         expect(zoneIsSoldOut(z, soldOutKeys([{ name: 'Flan', guid: 'x', status: 'OUT_OF_STOCK' }]))).toBe(false);
+    });
+});
+
+describe('POS item numbers (2026-12-17)', () => {
+    it('mergePosItems keeps each store\'s item number and refs', () => {
+        const m = mergePosItemsTop({
+            webster: { items: [{ guid: 'g1', name: 'Vegan Cheese Rolls (2)', number: '600000001335329562' }] },
+            maryland: { items: [{ guid: 'g2', name: 'Vegan Cheese Rolls (2)', number: '600000001739000001' }] },
+        });
+        expect(m).toHaveLength(1);
+        expect(m[0].numbers).toEqual({ webster: ['600000001335329562'], maryland: ['600000001739000001'] });
+        expect(m[0].refs.map(r => r.guid)).toEqual(['g1', 'g2']);
+    });
+    it('zoneFromPosPick accepts {guid, number} refs and keeps the number', () => {
+        const z = zoneFromPosPickTop({ x: 0 }, 'Flan', [{ guid: 'g1', number: '123' }, 'g2']);
+        expect(z.soldOutWhen).toEqual([
+            { all: [{ name: 'Flan', guid: 'g1', number: '123' }] },
+            { all: [{ name: 'Flan', guid: 'g2' }] },
+        ]);
+    });
+    it('zonePosLinks flags names that are not in the POS', () => {
+        const pos = mergePosItemsTop({ webster: { items: [{ guid: 'g1', name: 'Flan', number: '9' }] } });
+        const links = zonePosLinks({ soldOutWhen: [{ all: ['Flan'] }, { all: [{ name: 'Old Mousse', guid: 'x' }] }] }, pos);
+        expect(links.map(l => [l.name, l.found])).toEqual([['Flan', true], ['Old Mousse', false]]);
+        expect(links[0].numbers).toEqual({ webster: ['9'] });
     });
 });

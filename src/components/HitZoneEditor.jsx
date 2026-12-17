@@ -25,7 +25,7 @@ import ModalPortal from './ModalPortal';
 import { db } from '../firebase';
 import { doc, getDoc as _fsGetDoc } from 'firebase/firestore';
 import { watchdogRead } from '../data/firestoreRevive';
-import { mergePosItems, zoneFromPosPick } from '../data/soldOutZones';
+import { mergePosItems, zonePosLinks, zoneFromPosPick } from '../data/soldOutZones';
 
 const getDoc = (...a) => watchdogRead(_fsGetDoc(...a));
 const POS_STORES = ['webster', 'maryland'];
@@ -100,12 +100,20 @@ export default function HitZoneEditor({
             .then(pairs => { if (alive) setPosItems(mergePosItems(Object.fromEntries(pairs))); });
         return () => { alive = false; };
     }, []);
+    // Andrew 2026-12-17: "show all the items toast item numbers so it makes
+    // it easier to match" — each Toast option shows its item Number per
+    // store, and the search box matches numbers too.
+    const numbersText = (numbers) => POS_STORES
+        .filter(st => numbers?.[st]?.length)
+        .map(st => `${STORE_TAG[st] || st} #${numbers[st].join(', #')}`)
+        .join('  ·  ');
     const posOptions = useMemo(() => posItems.map(p => ({
         pos: true,
         category: `Toast ${p.stores.map(st => STORE_TAG[st] || st).join('+')}`,
         nameEn: p.name,
-        guids: p.guids,
-        label: `toast ${p.name}`,
+        guids: p.refs && p.refs.length ? p.refs : p.guids,
+        numbers: p.numbers || {},
+        label: `toast ${p.name} ${Object.values(p.numbers || {}).flat().join(' ')}`,
     })), [posItems]);
 
     const filteredOptions = useMemo(() => {
@@ -113,7 +121,7 @@ export default function HitZoneEditor({
         const all = [...posOptions, ...menuItemOptions];
         if (!q) return all;
         return all.filter(o =>
-            o.label.toLowerCase().includes(q));
+            o.label.toLowerCase().includes(q) || (q.replace(/[#\s]/g, '').length >= 4 && /^\d+$/.test(q.replace(/[#\s]/g, '')) && o.label.includes(q.replace(/[#\s]/g, ''))));
     }, [pickerFilter, menuItemOptions, posOptions]);
 
     const pageZones = zones.filter(z => (z.page ?? 0) === page);
@@ -513,6 +521,27 @@ export default function HitZoneEditor({
                                                 ✕
                                             </button>
                                         </div>
+                                        {Array.isArray(zone.soldOutWhen) && posItems.length > 0 && (() => {
+                                            const links = zonePosLinks(zone, posItems);
+                                            if (!links.length) return null;
+                                            return (
+                                                <div className="flex flex-col gap-0.5">
+                                                    {links.slice(0, 4).map((l, li) => (
+                                                        <div key={li} className={`text-[9px] leading-tight truncate ${l.found ? 'text-sky-800' : 'text-red-600 font-bold'}`}
+                                                            title={l.found ? `${l.name} — ${numbersText(l.numbers)}` : tx('Not found in Toast — re-pick this item', 'No está en Toast — vuelve a elegir')}>
+                                                            {l.found ? '' : '⚠ '}{l.name}
+                                                            {l.found && (
+                                                                <span className="font-mono text-stone-500 ml-1">
+                                                                    {l.stores.map(st => STORE_TAG[st] || st).join('+')}{numbersText(l.numbers) ? `  ${numbersText(l.numbers)}` : ''}
+                                                                </span>
+                                                            )}
+                                                            {!l.found && <span className="ml-1">{tx('— not in Toast', '— no está en Toast')}</span>}
+                                                        </div>
+                                                    ))}
+                                                    {links.length > 4 && <div className="text-[9px] text-stone-400">+{links.length - 4} {tx('more', 'más')}</div>}
+                                                </div>
+                                            );
+                                        })()}
                                         <div className="flex items-center gap-1">
                                             <span className="text-[9px] font-bold text-stone-500 w-8">QR:</span>
                                             <input type="url"
@@ -547,7 +576,7 @@ export default function HitZoneEditor({
                             </span>
                             <input type="text" value={pickerFilter}
                                 onChange={(e) => setPickerFilter(e.target.value)}
-                                placeholder={tx('Search…', 'Buscar…')}
+                                placeholder={tx('Search name or Toast item #…', 'Buscar nombre o # de Toast…')}
                                 autoFocus
                                 className="flex-1 px-2 py-1 rounded border border-amber-300 text-sm bg-white" />
                             <button onClick={() => { setPickerForZoneIdx(null); setPickerFilter(''); }}
@@ -559,9 +588,14 @@ export default function HitZoneEditor({
                             {filteredOptions.slice(0, pickerFilter.trim() ? 120 : 60).map((opt, i) => (
                                 <button key={`${opt.category}-${opt.nameEn}-${i}`}
                                     onClick={() => setZoneItem(pickerForZoneIdx, opt)}
-                                    className="text-left px-2 py-1 rounded text-[11px] font-bold text-amber-900 hover:bg-amber-200 border border-amber-200 bg-white truncate">
-                                    <span className={`${opt.pos ? 'text-sky-700' : 'text-amber-600'} text-[9px] uppercase tracking-wider mr-1`}>{opt.category}</span>
-                                    {opt.nameEn}
+                                    className="text-left px-2 py-1 rounded text-[11px] font-bold text-amber-900 hover:bg-amber-200 border border-amber-200 bg-white min-w-0">
+                                    <span className="block truncate">
+                                        <span className={`${opt.pos ? 'text-sky-700' : 'text-amber-600'} text-[9px] uppercase tracking-wider mr-1`}>{opt.category}</span>
+                                        {opt.nameEn}
+                                    </span>
+                                    {opt.pos && numbersText(opt.numbers) && (
+                                        <span className="block truncate font-mono text-[9px] font-normal text-stone-500">{numbersText(opt.numbers)}</span>
+                                    )}
                                 </button>
                             ))}
                             {filteredOptions.length === 0 && (
