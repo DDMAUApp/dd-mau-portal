@@ -170,6 +170,24 @@ async function renameEqualityField(collName, field, oldName, newName, extra = []
     return commitInChunks(ops);
 }
 
+// Documents tab: the owner-confirmed link stores the staff name it was confirmed
+// for, and stops holding when the name changes (staff ids get reused). A rename
+// of the same person carries the link over instead of silently cutting them off.
+const normLinkName = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/\s+/g, ' ').trim();
+async function renameDocumentsLink(oldName, newName, staffId) {
+    if (staffId === undefined || staffId === null || staffId === '') return 0;
+    const snap = await getDocs(query(collection(db, 'onboarding_hires'), where('documentsLink.staffId', '==', staffId)));
+    const ops = [];
+    snap.forEach((d) => {
+        const link = d.data()?.documentsLink;
+        if (link && normLinkName(link.staffName) === normLinkName(oldName)) {
+            ops.push((b) => b.update(d.ref, { 'documentsLink.staffName': newName }));
+        }
+    });
+    return commitInChunks(ops);
+}
+
 // assigned_tasks is keyed by staffId (the live subscription queries by id,
 // so it never actually breaks) but carries a denormalized staffName for
 // display — keep it honest. Query by id so we catch every row regardless of
@@ -456,6 +474,7 @@ export async function renameStaffEverywhere({ oldName, newName, staffId, by } = 
         ['insurance_index', () => renameInsuranceIndex(o, n)],
         ['training_v2',     () => renameTrainingProgress(o, n)],
         ['training_assignments', () => renameTrainingAssignments(o, n)],
+        ['documents_link',  () => renameDocumentsLink(o, n, staffId)],
     ];
 
     for (const [label, run] of tasks) {

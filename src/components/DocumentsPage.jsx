@@ -115,6 +115,7 @@ const FORM_LABELS = {
     legalName: ['Legal name', 'Nombre legal'], dob: ['Date of birth', 'Fecha de nacimiento'], phone: ['Phone', 'Teléfono'],
     email: ['Email', 'Correo'], addressLine: ['Address', 'Dirección'], city: ['City', 'Ciudad'], state: ['State', 'Estado'],
     zip: ['ZIP', 'Código postal'], name: ['Contact name', 'Nombre del contacto'], relation: ['Relationship', 'Parentesco'],
+    altPhone: ['Alternate phone', 'Teléfono alternativo'],
 };
 
 function DocRow({ docDef, hire, isEs, byName }) {
@@ -156,7 +157,7 @@ function DocRow({ docDef, hire, isEs, byName }) {
         audit('staff_doc_resubmitted', { hireId: hire.id, docId: docDef.id, by: byName });
         notifyAdmins({
             type: 'staff_doc_resubmitted',
-            title: `📄 ${byName} updated a document`,
+            title: earlier ? `📄 ${byName} updated a document` : `📄 ${byName} handed in a document`,
             body: `${docDef.en}: ready for review in Onboarding.`,
             link: '/onboarding',
             tag: `staff_doc_resubmitted:${hire.id}:${docDef.id}`,
@@ -175,10 +176,12 @@ function DocRow({ docDef, hire, isEs, byName }) {
         if (next !== DOC_STATUS.SUBMITTED) return;
         try {
             await updateDoc(doc(db, 'onboarding_hires', hire.id), {
-                ...resubmitPatch(docId, deleteField(), { extra, replacedBefore: earlier ? startedAt.current : 0, replacing: earlier }),
+                // Anything handed in from this tab comes from someone already on staff,
+                // whose record may be Complete/Archived — flag it so a manager sees it.
+                ...resubmitPatch(docId, deleteField(), { extra, replacedBefore: earlier ? startedAt.current : 0, replacing: true }),
                 lastUpdate: new Date().toISOString(),
             });
-            if (earlier) announce();
+            announce();
             done();
         } catch (e) { failed(e); }
     };
@@ -188,7 +191,7 @@ function DocRow({ docDef, hire, isEs, byName }) {
         const before = hire[field];
         const patch = {
             [field]: payload,
-            ...resubmitPatch(docId, deleteField(), { replacing: earlier }),
+            ...resubmitPatch(docId, deleteField(), { replacing: true }),
             lastUpdate: new Date().toISOString(),
         };
         if (before && Object.keys(before).length) {
@@ -196,7 +199,7 @@ function DocRow({ docDef, hire, isEs, byName }) {
         }
         try {
             await updateDoc(doc(db, 'onboarding_hires', hire.id), patch);
-            if (earlier) announce();
+            announce();
             done();
         } catch (e) { failed(e); }
     };
@@ -300,6 +303,14 @@ function MyDocuments({ staffRecord, isEs }) {
         document.addEventListener('visibilitychange', onVis);
         return () => document.removeEventListener('visibilitychange', onVis);
     }, [unlocked]);
+
+    // A manager resetting the password (portalAuth cleared) locks an open tab too.
+    const pwHash = hire?.portalAuth?.hash || '';
+    const hadHash = useRef(pwHash);
+    useEffect(() => {
+        if (hadHash.current && !pwHash) setUnlockedFor(null);
+        hadHash.current = pwHash;
+    }, [pwHash]);
 
     const docs = useMemo(() => (hire ? docsForHire(hire) : []), [hire]);
 
