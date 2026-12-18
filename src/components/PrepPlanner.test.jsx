@@ -1,7 +1,7 @@
 // PrepPlanner — real component over an in-memory Firestore doc. updateDoc
 // applies the FieldPath pairs exactly like Firestore would and re-fires the
 // snapshot, so these tests prove the field-level writes (team editing) land.
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, within } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({ docs: {}, listeners: {}, updates: [], autoId: 0 }));
@@ -57,6 +57,7 @@ vi.mock('firebase/firestore', () => {
         },
         serverTimestamp: () => 'TS',
         deleteField: () => DEL,
+        waitForPendingWrites: async () => {},
     };
 });
 vi.mock('../data/firestoreRevive', () => ({ watchdogWrite: (p) => p, watchdogTransaction: (p) => p, resilientSnapshot: (_l, attach) => attach(() => {}, () => {}) }));
@@ -64,7 +65,9 @@ vi.mock('../toast', () => ({ toast: vi.fn() }));
 vi.mock('../capacitor-bridge', () => ({ printViaNative: vi.fn(), pushBackHandler: () => () => {} }));
 
 import PrepPlanner from './PrepPlanner';
-import { slugId, chiDayKey, openDaysFrom } from '../data/prepPlan';
+import { slugId, chiDayKey, openDaysFrom, planWeekStart, addDays } from '../data/prepPlan';
+const WK = planWeekStart(chiDayKey()), NEXT = addDays(WK, 7);
+const list = (wk = WK) => h.docs[PATH].weeks?.[wk] || {};   // that week's marks
 const firstOpen = () => openDaysFrom(chiDayKey(), 1)[0];   // today, or Monday on a (closed) Sunday
 
 const PATH = 'ops/prepPlan_webster';
@@ -89,7 +92,7 @@ describe('PrepPlanner', () => {
     it('seeds the store list once, then shows every section', async () => {
         await mount();
         expect(h.docs[PATH].items[ROLLS].sec).toBe('freezer');
-        expect(h.docs[PATH].picks).toEqual({});
+        expect(h.docs[PATH].weeks).toEqual({});
         expect(screen.getAllByText('Freezer').length).toBeGreaterThan(0);
         expect(screen.getByText('Fried Shrimp Rolls')).toBeTruthy();
     });
@@ -97,19 +100,19 @@ describe('PrepPlanner', () => {
     it('tap = highlight with name + time, written as stamp fields only — tap again removes it', async () => {
         await mount();
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); });
-        expect(h.updates.at(-1).slice(0, 2)).toEqual([`picks.${ROLLS}.by`, `picks.${ROLLS}.atISO`]);
-        expect(h.docs[PATH].picks[ROLLS]).toMatchObject({ by: 'Cook One' });
+        expect(h.updates.at(-1).slice(0, 2)).toEqual([`weeks.${WK}.${ROLLS}.by`, `weeks.${WK}.${ROLLS}.atISO`]);
+        expect(list()[ROLLS]).toMatchObject({ by: 'Cook One' });
         expect(rowBtn('Fried Shrimp Rolls').getAttribute('aria-pressed')).toBe('true');
         expect(screen.getByText(/✓ Cook One · /)).toBeTruthy();
 
         // need-by dropdown in the row → only picks.<id>.need changes
         const sel = screen.getByLabelText(/^Need by — Fried Shrimp Rolls/);
         await act(async () => { fireEvent.change(sel, { target: { value: firstOpen() } }); });
-        expect(h.updates.at(-1)[0]).toBe(`picks.${ROLLS}.need`);
-        expect(h.docs[PATH].picks[ROLLS].need).toBe(firstOpen());
+        expect(h.updates.at(-1)[0]).toBe(`weeks.${WK}.${ROLLS}.need`);
+        expect(list()[ROLLS].need).toBe(firstOpen());
 
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); });
-        expect(h.docs[PATH].picks[ROLLS]).toBeUndefined();
+        expect(list()[ROLLS]).toBeUndefined();
     });
 
     it('marked rows stay the same height (stamp replaces the unit line; no extra rows)', async () => {
@@ -125,26 +128,26 @@ describe('PrepPlanner', () => {
         await mount();
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); fireEvent.click(rowBtn('Crab Rangoons')); });
         // Someone else (another device) sets a note + a prep day on rolls directly.
-        h.docs[PATH].picks[ROLLS].note = 'from iPad';
-        h.docs[PATH].picks[ROLLS].days = { '2026-12-19': true };
+        list()[ROLLS].note = 'from iPad';
+        list()[ROLLS].days = { '2026-12-19': true };
         await act(async () => { fireEvent.change(screen.getByLabelText(/^Need by — Crab Rangoons/), { target: { value: firstOpen() } }); });
-        expect(h.docs[PATH].picks[ROLLS].note).toBe('from iPad');
-        expect(h.docs[PATH].picks[slugId('Crab Rangoons')].need).toBe(firstOpen());
+        expect(list()[ROLLS].note).toBe('from iPad');
+        expect(list()[slugId('Crab Rangoons')].need).toBe(firstOpen());
     });
 
     it('tapping in and out of a text box does not save an old value over a teammate', async () => {
         await mount();
         await act(async () => { fireEvent.click(rowBtn('Fried Shrimp Rolls')); });
         await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
-        const amount = screen.getByLabelText('Amount');
+        const amount = screen.getByLabelText(/^Amount — Fried Shrimp Rolls/);
         fireEvent.focus(amount);
         // teammate saves "4 pans" while this box is focused
         const { updateDoc } = await import('firebase/firestore');
-        await act(async () => { await updateDoc({ path: PATH }, `picks.${ROLLS}.qty`, '4 pans'); });
+        await act(async () => { await updateDoc({ path: PATH }, `weeks.${WK}.${ROLLS}.qty`, '4 pans'); });
         const n = h.updates.length;
         fireEvent.blur(amount);
         expect(h.updates.length).toBe(n);
-        expect(h.docs[PATH].picks[ROLLS].qty).toBe('4 pans');
+        expect(list()[ROLLS].qty).toBe('4 pans');
     });
 
     it('a stray write to a removed item does not bring it back', async () => {
@@ -163,21 +166,21 @@ describe('PrepPlanner', () => {
         expect(bubbles.map(b => b.getAttribute('aria-label').slice(0, 3))).toEqual(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
         await act(async () => { fireEvent.click(bubbles[5]); });   // Saturday is never in the past for the shown week
         const field = h.updates.at(-1)[0];
-        expect(field.startsWith(`picks.${ROLLS}.days.`)).toBe(true);
+        expect(field.startsWith(`weeks.${WK}.${ROLLS}.days.`)).toBe(true);
         const day = field.split('.').pop();
         expect(new Date(day + 'T12:00:00Z').getUTCDay()).toBe(6);
-        expect(h.docs[PATH].picks[ROLLS].days[day]).toBe(true);
+        expect(list()[ROLLS].days[day]).toBe(true);
 
         // Calendar chip → done stamp
         const chip = screen.getAllByRole('button', { name: /☐ Fried Shrimp Rolls/ })[0];
         await act(async () => { fireEvent.click(chip); });
-        expect(h.docs[PATH].picks[ROLLS].done[day]).toMatchObject({ by: 'Cook One' });
+        expect(list()[ROLLS].done[day]).toMatchObject({ by: 'Cook One' });
         expect(screen.getAllByText('Made ✓').length).toBe(1);
 
         // Clear made
         vi.spyOn(window, 'confirm').mockReturnValue(true);
         await act(async () => { fireEvent.click(screen.getByText(/Clear 1 made/)); });
-        expect(h.docs[PATH].picks[ROLLS]).toBeUndefined();
+        expect(list()[ROLLS]).toBeUndefined();
     });
 
     it('anyone can add a missing item from search; it is added AND marked to prep', async () => {
@@ -187,7 +190,7 @@ describe('PrepPlanner', () => {
         await act(async () => { fireEvent.click(screen.getByText('Add', { selector: 'button' })); });
         const [id, it] = Object.entries(h.docs[PATH].items).find(([, v]) => v.en === 'Pickled Daikon');
         expect(it).toMatchObject({ sec: 'other', by: 'Cook One' });
-        expect(h.docs[PATH].picks[id]).toMatchObject({ by: 'Cook One' });
+        expect(list()[id]).toMatchObject({ by: 'Cook One' });
     });
 
     it('anyone on Operations can edit the list; edits write single fields', async () => {
@@ -211,8 +214,8 @@ describe('PrepPlanner', () => {
 
 describe('Front of House', () => {
     it('FOH staff add a sauce with a need-by day in one step; it lands in Front of House, marked', async () => {
-        const list = [...staffList, { id: 9, name: 'Server One', role: 'Server', scheduleSide: 'foh' }];
-        render(<PrepPlanner language="en" staffName="Server One" storeLocation="webster" staffList={list} />);
+        const staff2 = [...staffList, { id: 9, name: 'Server One', role: 'Server', scheduleSide: 'foh' }];
+        render(<PrepPlanner language="en" staffName="Server One" storeLocation="webster" staffList={staff2} />);
         await act(async () => { await new Promise(res => setTimeout(res, 5)); });
         expect(screen.getByText(/Front of house: add your sauces/)).toBeTruthy();
         fireEvent.change(screen.getByLabelText('Search prep'), { target: { value: 'Peanut sauce cups' } });
@@ -223,8 +226,8 @@ describe('Front of House', () => {
         await act(async () => { fireEvent.click(within(dialog).getByText('Add', { selector: 'button' })); });
         const [id, it] = Object.entries(h.docs[PATH].items).find(([, v]) => v.en === 'Peanut sauce cups');
         expect(it.sec).toBe('foh');
-        expect(h.docs[PATH].picks[id].need).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-        expect(new Date(h.docs[PATH].picks[id].need + 'T12:00:00Z').getUTCDay()).not.toBe(0);
+        expect(list()[id].need).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(new Date(list()[id].need + 'T12:00:00Z').getUTCDay()).not.toBe(0);
     });
 });
 
@@ -243,7 +246,7 @@ describe('added items stay on the list', () => {
         await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /☐ Pickled Daikon/ })[0]); });
         vi.spyOn(window, 'confirm').mockReturnValue(true);
         await act(async () => { fireEvent.click(screen.getByText(/Clear 1 made/)); });
-        expect(h.docs[PATH].picks[id]).toBeUndefined();
+        expect(list()[id]).toBeUndefined();
         expect(h.docs[PATH].items[id].en).toBe('Pickled Daikon');           // still on the list
         await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /All prep/ })); });
         fireEvent.change(screen.getByLabelText('Search prep'), { target: { value: 'pickled daikon' } });
@@ -273,7 +276,8 @@ describe('sticker items upgrade (seed v2)', () => {
         expect(d.items[ROLLS]).toBeUndefined();              // not resurrected
         expect(d.items['s-crab-rangoons'].en).toBe('Crab Rangoon (ours)');
         expect(d.items['s-mint']).toBeUndefined();           // no duplicate of their Mint
-        expect(d.picks['s-crab-rangoons'].qty).toBe('2');
+        expect(d.weeks[WK]['s-crab-rangoons'].qty).toBe('2');   // old-style mark moved into its week
+        expect(d.picks).toEqual({});
         const n = Object.keys(d.items).length;
         // a second device/open does nothing more
         await mount();
@@ -286,19 +290,17 @@ describe('history: Clear made → History, past weeks still show it, put back', 
         const { planWeekStart } = await import('../data/prepPlan');
         const mon = planWeekStart(chiDayKey());
         const { updateDoc } = await import('firebase/firestore');
-        await act(async () => { await updateDoc({ path: PATH }, `picks.${ROLLS}`, { by: 'Cook One', atISO: '2026-12-07T15:00:00Z', days: { [mon]: true }, done: { [mon]: { by: 'Cook One', atISO: '2026-12-07T16:00:00Z' } } }); });
+        await act(async () => { await updateDoc({ path: PATH }, `weeks.${WK}.${ROLLS}`, { by: 'Cook One', atISO: '2026-12-07T15:00:00Z', days: { [mon]: true }, done: { [mon]: { by: 'Cook One', atISO: '2026-12-07T16:00:00Z' } } }); });
         return mon;
     };
-    it('no Save / Save & clear buttons; Clear made archives, calendar still shows it, Undo puts it back', async () => {
+    it('Clear made archives, calendar still shows it, Undo puts it back', async () => {
         const { toast } = await import('../toast');
         await mount();
         await madeRolls();
         await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
-        expect(screen.queryByText(/Save & clear/)).toBeNull();
-        expect(screen.queryByText(/💾/)).toBeNull();
         vi.spyOn(window, 'confirm').mockReturnValue(true);
         await act(async () => { fireEvent.click(screen.getByText(/Clear 1 made/)); });
-        expect(h.docs[PATH].picks).toEqual({});
+        expect(list()).toEqual({});
         const hist = Object.entries(h.docs).filter(([k]) => k.startsWith('prepHistory_webster/'));
         expect(hist).toHaveLength(1);
         expect(hist[0][1]).toMatchObject({ kind: 'made', count: 1, savedBy: 'Cook One' });
@@ -307,7 +309,7 @@ describe('history: Clear made → History, past weeks still show it, put back', 
         expect(archived.textContent).toMatch(/Fried Shrimp Rolls/);
         const call = toast.mock.calls.findLast(c => c[1]?.actionLabel === 'Undo');
         await act(async () => { await call[1].onAction(); });
-        expect(Object.keys(h.docs[PATH].picks)).toEqual([ROLLS]);
+        expect(Object.keys(list())).toEqual([ROLLS]);
     });
 
     it('Put back from History keeps anything marked now, and re-adds a deleted item', async () => {
@@ -321,9 +323,9 @@ describe('history: Clear made → History, past weeks still show it, put back', 
         await act(async () => { await new Promise(r => setTimeout(r, 5)); });
         const dialog = screen.getByRole('dialog');
         await act(async () => { fireEvent.click(within(dialog).getByText(/Made & cleared/)); });
-        await act(async () => { fireEvent.click(within(dialog).getByText(/Put back on To prep/)); });
+        await act(async () => { fireEvent.click(within(dialog).getByText(/Put back on This week/)); });
         expect(h.docs[PATH].items[ROLLS].en).toBe('Fried Shrimp Rolls');
-        expect(h.docs[PATH].picks[ROLLS].by).toBe('Cook One');
+        expect(list()[ROLLS].by).toBe('Cook One');
     });
 
     it('week bar + strip: chips jump weeks; swipe changes week', async () => {
@@ -333,9 +335,253 @@ describe('history: Clear made → History, past weeks still show it, put back', 
         const chips = within(strip).getAllByRole('tab');
         expect(chips.length).toBeGreaterThanOrEqual(11);
         expect(chips.find(c => c.getAttribute('aria-selected') === 'true').textContent).toMatch(/This week/);
+        const back = () => { const b = screen.getByLabelText('Previous week'); fireEvent.click(b); };
         await act(async () => { fireEvent.click(within(strip).getByText('Next week')); });
-        expect(screen.getByText(/Jump to this week/)).toBeTruthy();
-        await act(async () => { fireEvent.click(screen.getByText(/Jump to this week/)); });
+        expect(screen.getByText(/Nothing on next week’s list yet/)).toBeTruthy();
+        await act(async () => { back(); });
         expect(within(strip).getAllByRole('tab').find(c => c.getAttribute('aria-selected') === 'true').textContent).toMatch(/This week/);
+    });
+});
+
+describe('one list per week (2026-12-18)', () => {
+    const tap = async (el) => { await act(async () => { fireEvent.click(el); }); };
+    const pickWeek = (name) => tap(within(screen.getByRole('tablist', { name: 'Weeks' })).getByText(name));
+    const putOn = async (wk, id, pick = {}) => {
+        const { updateDoc, FieldPath } = await import('firebase/firestore');
+        await act(async () => { await updateDoc({ path: PATH }, new FieldPath('weeks', wk, id), { by: 'Cook One', atISO: '2026-12-01T15:00:00Z', need: null, qty: '', note: '', days: {}, done: {}, ...pick }); });
+    };
+    const lastUndo = async () => { const { toast } = await import('../toast'); await act(async () => { await toast.mock.calls.findLast(c => c[1]?.actionLabel === 'Undo')[1].onAction(); }); };
+    beforeEach(() => { vi.spyOn(window, 'confirm').mockReturnValue(true); });
+
+    it('marks land on the week you picked; the same item can be on two weeks', async () => {
+        await mount();
+        await tap(rowBtn('Fried Shrimp Rolls'));
+        await pickWeek('Next week');
+        expect(rowBtn('Fried Shrimp Rolls').getAttribute('aria-pressed')).toBe('false');
+        await tap(rowBtn('Fried Shrimp Rolls'));
+        expect(Object.keys(list(WK))).toEqual([ROLLS]);
+        expect(Object.keys(list(NEXT))).toEqual([ROLLS]);
+        await tap(rowBtn('Fried Shrimp Rolls'));                     // off next week only
+        expect(list(NEXT)).toEqual({});
+        expect(Object.keys(list(WK))).toEqual([ROLLS]);
+    });
+
+    it('Clear & save: whole list goes to History, only that week is cleared, Undo restores it', async () => {
+        await mount();
+        await putOn(WK, ROLLS, { qty: '3 trays' });
+        await putOn(WK, slugId('Crab Rangoons'));
+        await putOn(NEXT, ROLLS);
+        await tap(screen.getByText('Clear & save'));
+        expect(list(WK)).toEqual({});
+        expect(Object.keys(list(NEXT))).toEqual([ROLLS]);
+        const hist = Object.entries(h.docs).filter(([k]) => k.startsWith('prepHistory_webster/'));
+        expect(hist).toHaveLength(1);
+        expect(hist[0][1]).toMatchObject({ kind: 'clear', count: 2, weekKey: WK });
+        await lastUndo();
+        expect(Object.keys(list(WK)).sort()).toEqual([slugId('Crab Rangoons'), ROLLS].sort());
+        expect(list(WK)[ROLLS].qty).toBe('3 trays');
+    });
+
+    it('Clear & save says no when you cancel', async () => {
+        window.confirm.mockReturnValue(false);
+        await mount();
+        await putOn(WK, ROLLS);
+        await tap(screen.getByText('Clear & save'));
+        expect(Object.keys(list(WK))).toEqual([ROLLS]);
+    });
+
+    it('Move week: the list, its prep days and need-by go to the other week; Undo brings it back', async () => {
+        await mount();
+        const sat = addDays(WK, 5);
+        await putOn(WK, ROLLS, { need: sat, days: { [sat]: true }, qty: '3 trays' });
+        await tap(screen.getByText('Move week'));
+        await tap(within(screen.getByRole('dialog')).getByText('Next week'));
+        expect(list(WK)).toEqual({});
+        expect(list(NEXT)[ROLLS]).toMatchObject({ qty: '3 trays', need: addDays(sat, 7), days: { [addDays(sat, 7)]: true } });
+        expect(screen.getByLabelText(/Need by — Fried Shrimp Rolls/)).toBeTruthy();   // now showing next week
+        await lastUndo();
+        expect(list(NEXT)).toEqual({});
+        expect(list(WK)[ROLLS]).toMatchObject({ need: sat, days: { [sat]: true } });
+    });
+
+    it('one item can be moved from its To prep card', async () => {
+        await mount();
+        await putOn(WK, ROLLS); await putOn(WK, slugId('Crab Rangoons'));
+        await tap(screen.getByRole('tab', { name: /To prep/ }));
+        await tap(within(screen.getByText('Fried Shrimp Rolls').closest('div.rounded-xl')).getByText(/Move to another week/));
+        await tap(within(screen.getByRole('dialog')).getByText('Next week'));
+        expect(Object.keys(list(WK))).toEqual([slugId('Crab Rangoons')]);
+        expect(Object.keys(list(NEXT))).toEqual([ROLLS]);
+    });
+
+    it('left over from last week: offers to add it to this week', async () => {
+        await mount();
+        const last = addDays(WK, -7);
+        await putOn(last, ROLLS, { days: { [last]: true }, need: last, qty: '2' });
+        await putOn(last, slugId('Crab Rangoons'), { days: { [last]: true }, done: { [last]: { by: 'Cook One', atISO: 'x' } } });
+        expect(screen.getByText(/1 item\(s\) not made from the week of/)).toBeTruthy();
+        await tap(screen.getByText('Add to this week'));
+        expect(list(WK)[ROLLS]).toMatchObject({ qty: '2', need: null, days: {} });
+        expect(Object.keys(list(last))).toEqual([slugId('Crab Rangoons')]);   // made stays where it was made
+        expect(screen.queryByText(/not made from the week of/)).toBeNull();
+    });
+
+    it('next week’s list can be prepped this Saturday — one tap, and it shows on both calendars', async () => {
+        await mount();
+        await putOn(NEXT, ROLLS, { need: NEXT });
+        await tap(screen.getByRole('tab', { name: /To prep/ }));
+        await pickWeek('Next week');
+        const sat = addDays(NEXT, -2);
+        if (sat < chiDayKey()) return;   // run on a Sunday: that Saturday is gone
+        await tap(screen.getByText('Set prep days (1)', { exact: false }));
+        expect(list(NEXT)[ROLLS].days).toEqual({ [sat]: true });
+        expect(screen.getAllByRole('button', { name: /☐ Fried Shrimp Rolls/ })).toHaveLength(1);
+        await pickWeek('This week');
+        await tap(screen.getByRole('button', { name: /☐ Fried Shrimp Rolls.*from next week/ }));
+        expect(list(NEXT)[ROLLS].done[sat]).toMatchObject({ by: 'Cook One' });
+    });
+
+    it('a saved list can be reused for another week, with nothing marked made', async () => {
+        await mount();
+        const sat = addDays(WK, 5);
+        await putOn(WK, ROLLS, { qty: '3', days: { [sat]: true }, done: { [sat]: { by: 'Cook One', atISO: 'x' } } });
+        await tap(screen.getByText('Clear & save'));
+        await pickWeek('Next week');
+        await tap(screen.getByText('History'));
+        await act(async () => { await new Promise(r => setTimeout(r, 5)); });
+        const dialog = screen.getByRole('dialog');
+        await tap(within(dialog).getByText(/Saved & cleared/));
+        await tap(within(dialog).getByText(/Use for Next week/));
+        expect(list(NEXT)[ROLLS]).toMatchObject({ qty: '3', days: { [addDays(sat, 7)]: true }, done: {} });
+    });
+
+    it('an older app version’s marks move into their week; very old lists go to History by themselves', async () => {
+        await mount();
+        const { updateDoc } = await import('firebase/firestore');
+        const old = addDays(WK, -28), mon = addDays(NEXT, 0), sat = addDays(WK, 5);
+        await putOn(old, slugId('Crab Rangoons'));
+        await act(async () => { await updateDoc({ path: PATH }, `picks.${ROLLS}`, { by: 'Old Phone', atISO: 'x', need: mon, days: { [sat]: true } }); });
+        await act(async () => { await new Promise(r => setTimeout(r, 5)); });
+        expect(h.docs[PATH].picks).toEqual({});
+        expect(list(NEXT)[ROLLS]).toMatchObject({ by: 'Old Phone', need: mon, days: { [sat]: true } });   // needed Monday → next week's list
+        expect(h.docs[PATH].weeks[old]).toBeUndefined();
+        expect(Object.entries(h.docs).find(([k]) => k.startsWith('prepHistory_webster/'))[1]).toMatchObject({ kind: 'auto', weekKey: old, count: 1 });
+    });
+
+    it('Print opens a sheet on the page body, not a menu that can hang off the screen', async () => {
+        await mount();
+        await tap(screen.getByText('Print'));
+        const dialog = screen.getByRole('dialog');
+        expect(dialog.closest('[translate="no"]').parentElement).toBe(document.body);
+        expect(within(dialog).getByText(/Week calendar/)).toBeTruthy();
+    });
+
+    it('typing an amount and changing week without a blur (iPhone) still saves to the right list', async () => {
+        await mount();
+        await putOn(WK, ROLLS); await putOn(NEXT, ROLLS);
+        await tap(screen.getByRole('tab', { name: /To prep/ }));
+        const amount = screen.getByLabelText(/^Amount — Fried Shrimp Rolls/);
+        fireEvent.focus(amount); fireEvent.change(amount, { target: { value: '5 trays' } });
+        await pickWeek('Next week');
+        expect(list(WK)[ROLLS].qty).toBe('5 trays');
+        expect(list(NEXT)[ROLLS].qty).toBe('');
+    });
+});
+
+describe('bug sweep 2026-12-18', () => {
+    const tap = async (el) => { await act(async () => { fireEvent.click(el); }); };
+    const set = async (path, v) => { const { updateDoc } = await import('firebase/firestore'); await act(async () => { await updateDoc({ path: PATH }, path, v); }); };
+    const mark = (x = {}) => ({ by: 'Cook One', atISO: new Date().toISOString(), need: null, qty: '', note: '', days: {}, done: {}, ...x });
+    const selected = () => within(screen.getByRole('tablist', { name: 'Weeks' })).getAllByRole('tab').find(c => c.getAttribute('aria-selected') === 'true').dataset.week;
+    beforeEach(() => { vi.spyOn(window, 'confirm').mockReturnValue(true); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it.each([['2026-12-19T20:00:00Z', '2026-12-21T14:00:00Z'], ['2026-12-18T20:00:00Z', '2026-12-22T14:00:00Z'], ['2026-12-18T20:00:00Z', '2027-01-05T14:00:00Z']])(
+        'iPad asleep from %s to %s wakes up on the new week', async (sleep, wake) => {
+            vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(sleep));
+            await mount();
+            expect(selected()).toBe('2026-12-14');
+            vi.setSystemTime(new Date(wake));
+            await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+            expect(selected()).toBe(planWeekStart(chiDayKey()));
+            expect(screen.queryByText(/looking at a past week/)).toBeNull();
+        });
+
+    it('a phone on the old app version keeps its marks; an edit here moves just that one, with the edit', async () => {
+        await mount();
+        const CR = slugId('Crab Rangoons');
+        await set(`picks.${ROLLS}`, mark({ by: 'Old Phone', need: addDays(WK, 5), qty: '3' }));
+        await set(`picks.${CR}`, mark({ by: 'Old Phone' }));
+        await act(async () => { await new Promise(r => setTimeout(r, 5)); });
+        expect(Object.keys(h.docs[PATH].picks).sort()).toEqual([CR, ROLLS].sort());   // still there for the old phone
+        expect(rowBtn('Fried Shrimp Rolls').getAttribute('aria-pressed')).toBe('true'); // and shown here
+        await act(async () => { fireEvent.change(screen.getByLabelText(/^Need by — Fried Shrimp Rolls/), { target: { value: '' } }); });
+        expect(h.docs[PATH].picks[ROLLS]).toBeUndefined();
+        expect(list()[ROLLS]).toMatchObject({ by: 'Old Phone', need: null, qty: '3' });   // the cleared date did not come back
+        await tap(rowBtn('Crab Rangoons'));
+        expect(h.docs[PATH].picks).toEqual({});
+        expect(rowBtn('Crab Rangoons').getAttribute('aria-pressed')).toBe('false');
+    });
+
+    it('Clear & save and Move also take marks still in the old list', async () => {
+        await mount();
+        await set(`picks.${ROLLS}`, mark());
+        await tap(screen.getByText('Move week'));
+        await tap(within(screen.getByRole('dialog')).getByText('Next week'));
+        expect(h.docs[PATH].picks).toEqual({});
+        expect(Object.keys(list(NEXT))).toEqual([ROLLS]);
+        await set(`picks.${slugId('Crab Rangoons')}`, mark({ need: NEXT }));
+        await tap(screen.getByText('Clear & save'));
+        expect(h.docs[PATH].picks).toEqual({});
+        expect(list(NEXT)).toEqual({});
+    });
+
+    it('a nameless scrap left by a race is replaced, not inherited as "Made"', async () => {
+        await mount();
+        await set(`weeks.${WK}.${ROLLS}`, { days: { [WK]: true }, done: { [WK]: { by: 'B', atISO: 'x' } } });
+        expect(rowBtn('Fried Shrimp Rolls').getAttribute('aria-pressed')).toBe('false');
+        await tap(rowBtn('Fried Shrimp Rolls'));
+        expect(list()[ROLLS].done).toBeUndefined();
+        expect(list()[ROLLS].by).toBe('Cook One');
+    });
+
+    it('All prep shows Made; tapping it again keeps the record in History and starts a fresh mark', async () => {
+        await mount();
+        await set(`weeks.${WK}.${ROLLS}`, mark({ days: { [WK]: true }, done: { [WK]: { by: 'Cook One', atISO: '2026-12-14T16:00:00Z' } } }));
+        expect(screen.getByText(/^Made ✓ Cook One/)).toBeTruthy();
+        await tap(rowBtn('Fried Shrimp Rolls'));
+        expect(list()[ROLLS]).toEqual({ by: 'Cook One', atISO: expect.any(String) });
+        const hist = Object.entries(h.docs).filter(([k]) => k.startsWith('prepHistory_webster/'));
+        expect(hist).toHaveLength(1);
+        expect(hist[0][1].picks[ROLLS].done[WK].by).toBe('Cook One');
+    });
+
+    it('Clear made leaves an item a teammate un-made while the question was up', async () => {
+        await mount();
+        await set(`weeks.${WK}.${ROLLS}`, mark({ days: { [WK]: true }, done: { [WK]: { by: 'Cook One', atISO: 'x' } } }));
+        await tap(screen.getByRole('tab', { name: /To prep/ }));
+        window.confirm.mockImplementation(() => { h.docs[PATH].weeks[WK][ROLLS].done = {}; return true; });
+        await tap(screen.getByText(/Clear 1 made/));
+        expect(list()[ROLLS]).toBeTruthy();
+    });
+
+    it('a week that is long over can be looked at but not marked', async () => {
+        await mount();
+        for (let i = 0; i < 3; i++) await tap(screen.getByLabelText('Previous week'));
+        await tap(rowBtn('Fried Shrimp Rolls'));
+        expect(h.docs[PATH].weeks).toEqual({});
+    });
+
+    it('an amount half-typed when the store is switched saves to the store it was typed for', async () => {
+        const r = await mount();
+        await set(`weeks.${WK}.${ROLLS}`, mark());
+        await tap(screen.getByRole('tab', { name: /To prep/ }));
+        const amount = screen.getByLabelText(/^Amount — Fried Shrimp Rolls/);
+        fireEvent.focus(amount); fireEvent.change(amount, { target: { value: '5 trays' } });
+        // Wait OUTSIDE act(): effects (the new store's listener) only run once it ends.
+        await act(async () => { r.rerender(<PrepPlanner language="en" staffName="Cook One" storeLocation="maryland" staffList={staffList} />); });
+        await act(async () => { await vi.waitFor(() => expect(h.docs['ops/prepPlan_maryland']).toBeTruthy()); });
+        expect(list()[ROLLS].qty).toBe('5 trays');
+        expect(h.docs['ops/prepPlan_maryland'].weeks).toEqual({});
     });
 });

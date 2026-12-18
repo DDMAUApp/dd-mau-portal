@@ -10,11 +10,17 @@
 //
 // Firestore — ops/prepPlan_{location} (one doc per store, like inventory):
 //   items: { [id]: { en, es, sec, unit, order, by, atISO } }     the catalog
-//   picks: { [id]: { by, atISO, need, qty, note,
+//   weeks: { [Monday 'YYYY-MM-DD']: { [id]: { by, atISO, need, qty, note,
 //                    days: { 'YYYY-MM-DD': true },
-//                    done: { 'YYYY-MM-DD': { by, atISO } } } }
+//                    done: { 'YYYY-MM-DD': { by, atISO } } } } }
 //   seedVersion, createdAt, updatedAt, updatedBy
-// Every change is a FIELD-LEVEL update (picks.<id>.days.<date> etc.), so two
+// Andrew 2026-12-18: "select what week the list is going to be for … move
+// [the] list to [a] different week" — every week has its OWN list, so next
+// week's can be built while this week's is still being worked. A prep day may
+// fall outside the list's week (the Saturday before a Monday need).
+//   picks: {…}  the pre-2026-12-18 single list. Phones on an older app version
+//   still write here; weeksWithLegacy() folds it into the right week.
+// Every change is a FIELD-LEVEL update (weeks.<wk>.<id>.days.<date> etc.), so two
 // people tapping different items — or different days of the same item — at
 // the same moment both land. Nothing rewrites the whole doc after the seed.
 //
@@ -362,6 +368,107 @@ export function normalizePicks(raw) {
     return out;
 }
 
+// ── One list per week ─────────────────────────────────────────────────
+const _isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+/** JSON with sorted keys — Firestore doesn't keep key order. */
+export function stableKey(v) {
+    if (!_isObj(v)) return Array.isArray(v) ? `[${v.map(stableKey).join(',')}]` : JSON.stringify(v ?? null);
+    return `{${Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stableKey(v[k])).join(',')}}`;
+}
+/** Which week an old single-list mark belongs to: the week it's needed, else
+ *  the week it's being prepped, else (finished) the week it was made, else now. */
+export function weekOfPick(raw, today) {
+    const cur = planWeekStart(today);
+    const p = normalizePick(raw);
+    if (!p) return cur;
+    if (p.need && p.need >= cur) return planWeekStart(p.need);
+    const open = p.days.filter(d => !p.done[d]);
+    const next = open.find(d => d >= today);
+    if (next) return planWeekStart(next);
+    if (!open.length && p.days.length) return planWeekStart(p.days[p.days.length - 1]);
+    return cur;
+}
+/** `keep` wins; anything it left blank is filled from `add`; days/done are joined. */
+export function mergePick(keep, add) {
+    const a = _isObj(keep) ? keep : {}, b = _isObj(add) ? add : {};
+    const out = { ...b, ...a };
+    for (const k of ['by', 'atISO', 'need', 'qty', 'note']) if (!a[k] && b[k]) out[k] = b[k];
+    out.days = { ...(b.days || {}), ...(a.days || {}) };
+    out.done = { ...(b.done || {}), ...(a.done || {}) };
+    return out;
+}
+/** The doc's weeks with any old-style `picks` folded in. Pure — returns
+ *  { weeks, moved: [[wk, id]] }; `moved` is what a migration has to write. */
+export function weeksWithLegacy(rawWeeks, legacyPicks, today) {
+    const weeks = {}, moved = [];
+    if (_isObj(rawWeeks)) for (const [wk, m] of Object.entries(rawWeeks)) if (isDayKey(wk) && _isObj(m)) weeks[wk] = m;
+    for (const [id, p] of Object.entries(_isObj(legacyPicks) ? legacyPicks : {})) {
+        if (!normalizePick(p)) continue;
+        const wk = weekOfPick(p, today);
+        weeks[wk] = { ...(weeks[wk] || {}), [id]: mergePick(weeks[wk]?.[id], p) };
+        moved.push([wk, id]);
+    }
+    return { weeks, moved };
+}
+export const weeksBetween = (from, to) => Math.round((keyToDate(to) - keyToDate(from)) / (7 * 86400000));
+/** A fresh copy of a mark for another week: same weekdays, nothing made yet.
+ *  Days that would land before today are dropped. */
+export function shiftPick(raw, nWeeks, today, { onlyOpen = false } = {}) {
+    const p = normalizePick(raw);
+    if (!p) return null;
+    const days = {};
+    for (const d of p.days) {
+        if (onlyOpen && p.done[d]) continue;
+        const k = addDays(d, nWeeks * 7);
+        if (k >= today && !isClosedDay(k)) days[k] = true;
+    }
+    const need = p.need ? addDays(p.need, nWeeks * 7) : null;
+    return { by: p.by, atISO: p.atISO, need: need && need >= today ? need : null, qty: p.qty, note: p.note, days, done: {} };
+}
+/** Every prep day on it is marked made. */
+export const isMade = (p) => !!p && p.days.length > 0 && p.days.every(d => p.done[d]);
+/**
+ * Move a list (or just `onlyIds`) from one week to another. Made items stay
+ * where they were made; a half-made one leaves its made days behind. Days
+ * move along by whole weeks — except an item already dated for the target
+ * week (kept as is), or out of a week that's over, where the old dates mean
+ * nothing and only days still ahead are kept.
+ * An item already on the target list keeps what that list says.
+ * Returns { ids, changes: [{ wk, id, before, after }] } (after null = delete).
+ */
+export function planMove(weeks, from, to, today, onlyIds = null) {
+    const src = weeks?.[from] || {}, dst = weeks?.[to] || {};
+    const only = onlyIds ? new Set(onlyIds) : null;
+    const shift = from < planWeekStart(today) ? 0 : weeksBetween(from, to);
+    const inTarget = (d) => !!d && d >= to && d <= addDays(to, 5);
+    // Marked on this week's list but already dated for the week it's moving
+    // to (needed Monday, prepped this Saturday)? Then its dates are right.
+    const fits = (p) => (p.need ? inTarget(p.need) : inTarget(p.days.find(d => !p.done[d])));
+    const ids = [], changes = [];
+    if (from === to) return { ids, changes };
+    for (const [id, raw] of Object.entries(src)) {
+        if (only && !only.has(id)) continue;
+        const p = normalizePick(raw);
+        if (!p || isMade(p)) continue;
+        const add = shiftPick(raw, fits(p) ? 0 : shift, today, { onlyOpen: true });
+        const doneDays = p.days.filter(d => p.done[d]);
+        const left = doneDays.length ? { ...raw, days: Object.fromEntries(doneDays.map(d => [d, true])) } : null;
+        ids.push(id);
+        changes.push({ wk: from, id, before: raw, after: left });
+        changes.push({ wk: to, id, before: dst[id] ?? null, after: mergePick(dst[id], add) });
+    }
+    return { ids, changes };
+}
+/** Undo a move — only for items nobody has touched since. */
+export function planUndo(weeks, changes) {
+    const bad = new Set(changes.filter(c => stableKey(weeks?.[c.wk]?.[c.id]) !== stableKey(c.after)).map(c => c.id));
+    return changes.filter(c => !bad.has(c.id)).map(c => ({ wk: c.wk, id: c.id, before: c.after, after: c.before }));
+}
+/** Not finished on a week's list (for the "left over from last week" bar). */
+export function unfinishedIds(weekPicks, hasItem = () => true) {
+    return Object.entries(weekPicks || {}).filter(([id, raw]) => { const p = normalizePick(raw); return p && hasItem(id) && !isMade(p); }).map(([id]) => id);
+}
+
 /** Items grouped into sections (walk order), each sorted by order then name. */
 export function groupBySection(items, opts = {}) {
     const bySec = new Map(PREP_SECTIONS.map(s => [s.key, []]));
@@ -458,17 +565,17 @@ export function buildWeekCalendar(rows, weekKeys) {
 export const escapeHtml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const esc = escapeHtml;
 
-function printShell(title, body, { landscape = false, es = false, portraitGrid = false } = {}) {
+function printShell(title, body, { landscape = false, es = false, portraitGrid = false, cols = 6 } = {}) {
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>
         *{box-sizing:border-box} body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:0;padding:16px;color:#111}
-        h1{font-size:19px;margin:0 0 2px} .meta{font-size:11px;color:#555;margin-bottom:12px}
+        h1{font-size:19px;margin:0 0 2px} .wk{font-size:15px;font-weight:700;color:#255a37;white-space:nowrap} .meta{font-size:11px;color:#555;margin-bottom:12px}
         h2{font-size:13px;margin:14px 0 4px;padding:4px 8px;background:#e8f1ea;border-left:4px solid #255a37;-webkit-print-color-adjust:exact;print-color-adjust:exact}
         table{width:100%;border-collapse:collapse} table.fx{table-layout:fixed} td{overflow-wrap:anywhere} th{font-size:10px;text-align:left;color:#555;border-bottom:1.5px solid #333;padding:3px 6px;text-transform:uppercase;letter-spacing:.03em}
         td{font-size:12px;padding:4px 6px;border-bottom:1px solid #ddd;vertical-align:top}
         td.box{width:22px;font-size:15px;line-height:1} td.s{font-size:10px;color:#555} td.w{white-space:nowrap}
         tr.on td{background:#fff7d6;-webkit-print-color-adjust:exact;print-color-adjust:exact} tr{break-inside:avoid}
         .note{font-size:10px;color:#555;font-style:italic}
-        ${portraitGrid ? '.cal{display:grid;grid-template-columns:repeat(3,1fr);gap:6px} .day{min-height:420px!important}' : '.cal{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}'}
+        ${portraitGrid ? '.cal{display:grid;grid-template-columns:repeat(3,1fr);gap:6px} .day{min-height:' + (cols > 6 ? 270 : 420) + 'px!important}' : '.cal{display:grid;grid-template-columns:repeat(' + cols + ',1fr);gap:6px}'}
         .day{border:1px solid #999;border-radius:6px;min-height:300px;break-inside:avoid;overflow:hidden}
         .day h3{margin:0;font-size:11px;background:#255a37;color:#fff;padding:4px 6px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
         .day.today h3{background:#b45309}
@@ -483,18 +590,18 @@ function printShell(title, body, { landscape = false, es = false, portraitGrid =
     <div class="no-print"><button class="bc" onclick="try{window.close()}catch(e){} setTimeout(function(){if(!window.closed){history.back()}},300)">✕ ${esc(es ? 'Cerrar' : 'Close')}</button><button class="bp" onclick="window.print()">🖨️ ${esc(es ? 'Imprimir' : 'Print')}</button></div>
     ${body}</body></html>`;
 }
-function header(title, { storeLabel, staffName, now, extra, es }) {
-    return `<h1>${esc(title)}${storeLabel ? ' — ' + esc(storeLabel) : ''}</h1>
+function header(title, { storeLabel, staffName, now, extra, es, weekLabel }) {
+    return `<h1>${esc(title)}${storeLabel ? ' — ' + esc(storeLabel) : ''}${weekLabel ? ` <span class="wk">${es ? 'Semana' : 'Week of'} ${esc(weekLabel)}</span>` : ''}</h1>
         <div class="meta">${es ? 'Impreso' : 'Printed'} ${esc(printStamp(now))}${staffName ? ` · ${es ? 'por' : 'by'} ` + esc(staffName) : ''}${extra ? ' · ' + esc(extra) : ''}</div>`;
 }
 const nm = (it, es) => (es ? (it.es || it.en) : it.en);
 const daysText = (pick, es) => pick.days.map(d => dayLabel(d, es) + (pick.done[d] ? ' ✓' : '')).join(', ');
 
 /** Whole list — every item by section, a ☐ to tick, picked ones shaded. */
-export function buildFullListHtml({ items, picks, es, storeLabel, staffName, now = new Date() }) {
+export function buildFullListHtml({ items, picks, es, storeLabel, staffName, weekLabel = '', now = new Date() }) {
     const groups = groupBySection(items);
     const nPicked = items.filter(i => picks[i.id]).length;
-    let body = header(es ? 'Lista de Prep' : 'Prep List', { es, storeLabel, staffName, now, extra: `${items.length} ${es ? 'artículos' : 'items'} · ${nPicked} ${es ? 'para preparar' : 'to prep'}` });
+    let body = header(es ? 'Lista de Prep' : 'Prep List', { es, storeLabel, staffName, now, weekLabel, extra: `${items.length} ${es ? 'artículos' : 'items'} · ${nPicked} ${es ? 'para preparar' : 'to prep'}` });
     for (const g of groups) {
         body += `<h2>${esc(g.section.icon)} ${esc(es ? g.section.es : g.section.en)}</h2><table class="fx"><colgroup><col style="width:24px"><col style="width:34%"><col style="width:9%"><col style="width:22%"><col style="width:11%"><col></colgroup><tr><th></th><th>${es ? 'Artículo' : 'Item'}</th><th>${es ? 'Unidad' : 'Unit'}</th><th>${es ? 'Marcado por' : 'Picked by'}</th><th>${es ? 'Para' : 'Need by'}</th><th>${es ? 'Días de prep' : 'Prep days'}</th></tr>`;
         for (const it of g.items) {
@@ -507,9 +614,9 @@ export function buildFullListHtml({ items, picks, es, storeLabel, staffName, now
 }
 
 /** The To-prep list — only the picked lines, with their plan. */
-export function buildPickedHtml({ rows, es, storeLabel, staffName, today, now = new Date(), title = '' }) {
+export function buildPickedHtml({ rows, es, storeLabel, staffName, today, weekLabel = '', now = new Date(), title = '' }) {
     // title: set when printing a History entry (when it was saved).
-    let body = header(title ? `${es ? 'Historial' : 'History'} · ${title}` : (es ? 'Para Preparar' : 'To Prep'), { es, storeLabel, staffName, now, extra: `${rows.length} ${es ? 'artículos' : 'items'}` });
+    let body = header(title ? `${es ? 'Historial' : 'History'} · ${title}` : (es ? 'Para Preparar' : 'To Prep'), { es, storeLabel, staffName, now, weekLabel, extra: `${rows.length} ${es ? 'artículos' : 'items'}` });
     body += `<table><tr><th></th><th>${es ? 'Artículo' : 'Item'}</th><th>${es ? 'Cantidad' : 'Amount'}</th><th>${es ? 'Para' : 'Need by'}</th><th>${es ? 'Días de prep' : 'Prep days'}</th><th>${es ? 'Marcado por' : 'Picked by'}</th></tr>`;
     for (const r of sortPicked(rows, today)) {
         const p = r.pick;
@@ -520,12 +627,13 @@ export function buildPickedHtml({ rows, es, storeLabel, staffName, today, now = 
     return printShell(es ? 'DD Mau Para Preparar' : 'DD Mau To Prep', body, { es });
 }
 
-/** Week calendar — 7 columns, landscape. */
+/** Week calendar, landscape. weekKeys = Mon–Sat, or 7 days with the Saturday
+ *  before in front when some of the list is prepped early. */
 // portraitGrid: the iOS/Android app printer ignores @page landscape, so the
 // app prints the week as 3 days × 2 rows on a portrait page instead.
 export function buildCalendarHtml({ rows, weekKeys, es, storeLabel, staffName, today, now = new Date(), portraitGrid = false }) {
     const cal = buildWeekCalendar(rows, weekKeys);
-    let body = header(es ? 'Calendario de Prep' : 'Prep Week', { es, storeLabel, staffName, now, extra: weekRangeLabel(weekKeys[0], es) });
+    let body = header(es ? 'Calendario de Prep' : 'Prep Week', { es, storeLabel, staffName, now, extra: weekRangeLabel(weekKeys[weekKeys.length - 6], es) });
     body += `<div class="cal">`;
     for (const k of weekKeys) {
         const c = cal[k];
@@ -536,14 +644,14 @@ export function buildCalendarHtml({ rows, weekKeys, es, storeLabel, staffName, t
             body += `<li class="${d ? 'd' : ''}">${d ? '✓' : '☐'} ${esc(nm(r.item, es))}${r.pick.qty ? ` · ${esc(r.pick.qty)}` : ''}</li>`;
         }
         body += `</ul>`;
-        if (c.due.length) body += `<div class="due">⏰ ${es ? 'Para hoy' : 'Needed'}: ${c.due.map(r => esc(nm(r.item, es))).join(', ')}</div>`;
+        if (c.due.length) body += `<div class="due">⏰ ${es ? 'Se necesita' : 'Needed'}: ${c.due.map(r => esc(nm(r.item, es))).join(', ')}</div>`;
         body += `</div>`;
     }
     body += `</div>`;
-    return printShell(es ? 'DD Mau Calendario de Prep' : 'DD Mau Prep Week', body, { landscape: !portraitGrid, es, portraitGrid });
+    return printShell(es ? 'DD Mau Calendario de Prep' : 'DD Mau Prep Week', body, { landscape: !portraitGrid, es, portraitGrid, cols: weekKeys.length });
 }
 
-// ── History (Save / Save & clear / Put back) ───────────────────────────
+// ── History (Clear & save / Clear made / Put back) ───────────────────────────
 // A history entry is a frozen copy of the marks at that moment plus the
 // names of those items (so it still reads right after an item is renamed
 // or deleted). Stored at prepHistory_{loc}/{autoId}.
@@ -587,6 +695,26 @@ export function planRestore(snap, curItems, curPicks) {
     return { items: outItems, picks: outPicks };
 }
 
+/**
+ * A saved list, ready to put back on week `to`. Same week → exactly as it was
+ * saved. Another week → a fresh copy (same weekdays, nothing made yet), so an
+ * old list can be reused.
+ */
+export function retargetSnapshot(snap, from, to, today, { by = '', atISO = null } = {}) {
+    if (!isDayKey(from)) {   // a save from before lists had a week: go by its dates
+        const ds = Object.values(snap?.picks || {}).map(normalizePick).filter(Boolean).flatMap(p => [...p.days, p.need]).filter(Boolean).sort();
+        if (!ds.length) return snap;
+        from = planWeekStart(ds[ds.length - 1]);
+    }
+    if (from === to) return snap;
+    const n = weeksBetween(from, to), picks = {};
+    for (const [id, p] of Object.entries(snap?.picks || {})) {
+        const x = shiftPick(p, n, today);
+        if (x) picks[id] = { ...x, by: by || x.by, atISO: atISO || x.atISO };
+    }
+    return { ...snap, picks };
+}
+
 /** Week starts for the week-chip strip: a couple back, several ahead. */
 export function weekChipKeys(today, back = 2, ahead = 8, include = null) {
     const base = planWeekStart(today);
@@ -596,13 +724,10 @@ export function weekChipKeys(today, back = 2, ahead = 8, include = null) {
     return out;
 }
 
-/** { weekStartKey: number of items with a prep day that week }. */
+/** { weekStartKey: how many items are on that week's list }. */
 export function plannedCountByWeek(rows) {
     const out = {};
-    for (const r of rows || []) {
-        const weeks = new Set((r.pick?.days || []).map(d => planWeekStart(d)));
-        for (const w of weeks) out[w] = (out[w] || 0) + 1;
-    }
+    for (const r of rows || []) out[r.wk] = (out[r.wk] || 0) + 1;
     return out;
 }
 
@@ -617,7 +742,7 @@ export function archivedMadeRows(entries, liveRows) {
     const seen = new Set();
     const out = [];
     for (const e of entries || []) {
-        if (e.kind !== 'made' && e.kind !== 'clear') continue;
+        if (e.kind !== 'made' && e.kind !== 'clear' && e.kind !== 'auto') continue;
         for (const [id, p] of Object.entries(e.picks || {})) {
             const pick = normalizePick(p);
             const it = e.items?.[id];

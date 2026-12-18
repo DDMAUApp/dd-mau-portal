@@ -185,7 +185,7 @@ describe('history helpers', () => {
         expect(Object.keys(r.picks)).toEqual(['c9']);
         expect(r.items).toEqual({});
         expect(planRestore(snap, { a: items.a }, { a: { by: 'Y', atISO: 'u' } }).picks).toEqual({});
-        expect(plannedCountByWeek([{ pick: { days: ['2026-12-14', '2026-12-16'] } }, { pick: { days: ['2026-12-21'] } }])).toEqual({ '2026-12-14': 1, '2026-12-21': 1 });
+        expect(plannedCountByWeek([{ wk: '2026-12-14' }, { wk: '2026-12-14' }, { wk: '2026-12-21' }])).toEqual({ '2026-12-14': 2, '2026-12-21': 1 });
         expect(weekChipKeys('2026-12-12', 2, 8)).toHaveLength(11);
     });
 });
@@ -199,5 +199,62 @@ describe('archivedMadeRows', () => {
         expect(rows).toHaveLength(1);
         expect(rows[0].pick.days).toEqual(['2026-12-07']);
         expect(archivedMadeRows([e], [{ id: 'a', pick: { days: ['2026-12-07'] } }])).toEqual([]);
+    });
+});
+
+describe('one list per week', () => {
+    const T = '2026-12-18'; // a Friday
+    const mk = (x = {}) => ({ by: 'A', atISO: 't', need: null, qty: '', note: '', days: {}, done: {}, ...x });
+    const D = (...k) => Object.fromEntries(k.map(d => [d, true]));
+    it('weekOfPick: need-by week wins over the prep day; finished → week made; no dates → now', async () => {
+        const { weekOfPick } = await import('./prepPlan');
+        expect(weekOfPick(mk({ need: '2026-12-21', days: D('2026-12-19') }), T)).toBe('2026-12-21');
+        expect(weekOfPick(mk({ days: D('2026-12-22') }), T)).toBe('2026-12-21');
+        expect(weekOfPick(mk({ days: D('2026-12-08'), done: { '2026-12-08': { by: 'A' } } }), T)).toBe('2026-12-07');
+        expect(weekOfPick(mk({ days: D('2026-12-08') }), T)).toBe('2026-12-14');   // missed → still on the current list
+        expect(weekOfPick(mk(), T)).toBe('2026-12-14');
+    });
+    it('planMove: shifts by whole weeks, drops days already gone, keeps made days behind, merges', async () => {
+        const { planMove } = await import('./prepPlan');
+        const weeks = {
+            '2026-12-14': {
+                a: mk({ need: '2026-12-19', days: D('2026-12-15', '2026-12-18') }),
+                b: mk({ days: D('2026-12-14'), done: { '2026-12-14': { by: 'A' } } }),
+                c: mk({ days: D('2026-12-16', '2026-12-19'), done: { '2026-12-16': { by: 'A' } } }),
+            },
+            '2026-12-21': { a: mk({ by: 'B', qty: '4' }) },
+        };
+        const { ids, changes } = planMove(weeks, '2026-12-14', '2026-12-21', T);
+        expect(ids).toEqual(['a', 'c']);
+        const at = (wk, id) => changes.find(c => c.wk === wk && c.id === id).after;
+        expect(at('2026-12-14', 'a')).toBeNull();
+        expect(at('2026-12-21', 'a')).toMatchObject({ by: 'B', qty: '4', need: '2026-12-26', days: D('2026-12-22', '2026-12-25') });
+        expect(at('2026-12-14', 'c').days).toEqual(D('2026-12-16'));
+        expect(at('2026-12-21', 'c')).toMatchObject({ days: D('2026-12-26'), done: {} });
+        // back a week: days that would already be over are dropped
+        const back = planMove({ '2026-12-21': { a: mk({ days: D('2026-12-21', '2026-12-26') }) } }, '2026-12-21', '2026-12-14', T);
+        expect(back.changes[1].after.days).toEqual(D('2026-12-19'));
+        expect(planMove(weeks, '2026-12-14', '2026-12-14', T).ids).toEqual([]);
+    });
+    it('planMove leaves dates alone when the item is already dated for the target week', async () => {
+        const { planMove } = await import('./prepPlan');
+        const go = (p) => planMove({ '2026-12-14': { a: mk(p) } }, '2026-12-14', '2026-12-21', T).changes[1].after;
+        expect(go({ need: '2026-12-21', days: D('2026-12-19') })).toMatchObject({ need: '2026-12-21', days: D('2026-12-19') });
+        expect(go({ days: D('2026-12-22') }).days).toEqual(D('2026-12-22'));
+        expect(go({ need: '2026-12-19', days: D('2026-12-19') })).toMatchObject({ need: '2026-12-26', days: D('2026-12-26') });
+    });
+    it('planUndo skips anything changed since the move', async () => {
+        const { planMove, planUndo } = await import('./prepPlan');
+        const before = { '2026-12-14': { a: mk(), b: mk() } };
+        const { changes } = planMove(before, '2026-12-14', '2026-12-21', T);
+        const after = { '2026-12-21': { a: changes.find(c => c.id === 'a' && c.after).after, b: { ...mk(), qty: 'teammate' } } };
+        expect(new Set(planUndo(after, changes).map(c => c.id))).toEqual(new Set(['a']));
+    });
+    it('weeksWithLegacy folds old marks in without losing what the week list already says', async () => {
+        const { weeksWithLegacy } = await import('./prepPlan');
+        const r = weeksWithLegacy({ '2026-12-14': { a: mk({ qty: '2' }) }, junk: { z: mk() } }, { a: mk({ qty: '9', note: 'n' }), s: { days: D('2026-12-15') } }, T);
+        expect(Object.keys(r.weeks)).toEqual(['2026-12-14']);
+        expect(r.weeks['2026-12-14'].a).toMatchObject({ qty: '2', note: 'n' });
+        expect(r.moved).toEqual([['2026-12-14', 'a']]);
     });
 });
