@@ -9,7 +9,9 @@
 // and edit the list as a team."
 //
 // Firestore — ops/prepPlan_{location} (one doc per store, like inventory):
-//   items: { [id]: { en, es, sec, unit, order, by, atISO } }     the catalog
+//   items: { [id]: { en, es, sec, unit, order, by, atISO, side? } }  the catalog
+//     side: 'foh' | 'boh' — only stored when someone flipped the item away
+//     from its section's normal side (see placeItem).
 //   weeks: { [Monday 'YYYY-MM-DD']: { [id]: { by, atISO, need, qty, note,
 //                    days: { 'YYYY-MM-DD': true },
 //                    done: { 'YYYY-MM-DD': { by, atISO } } } } }
@@ -36,7 +38,9 @@ const _printFmt = new Intl.DateTimeFormat('en-US', { timeZone: CHI, weekday: 'sh
 // v2 (2026-12-12): + house-made items from the sticker lists. Seed rows
 // carry the version they arrived in (4th field); existing store docs get
 // only the newer rows added, once (see seedUpgradeItems).
-export const SEED_VERSION = 2;
+// v3 (2026-12-19): + the front-of-house "Portion …" sauces, and the sauces
+// front of house makes are flipped to that side.
+export const SEED_VERSION = 3;
 
 // Where the finished prep lives — the order you'd walk the store in.
 export const PREP_SECTIONS = [
@@ -45,14 +49,50 @@ export const PREP_SECTIONS = [
     { key: 'veggies', en: 'Walk-in · Veggies', es: 'Refri · Vegetales', short: ['Veggies', 'Vegetales'], icon: '🥬' },
     { key: 'pho', en: 'Pho & Soups', es: 'Pho y Sopas', short: ['Pho', 'Pho'], icon: '🍜' },
     { key: 'sauces', en: 'Sauces & Seasonings', es: 'Salsas y Sazones', short: ['Sauces', 'Salsas'], icon: '🥫' },
-    { key: 'foh', en: 'Front of House', es: 'Frente', short: ['Front', 'Frente'], icon: '🛎️', alwaysShow: true },
     { key: 'rice', en: 'Rice & Noodles', es: 'Arroz y Fideos', short: ['Rice', 'Arroz'], icon: '🍚' },
+    { key: 'foh', en: 'Front of House', es: 'Frente', short: ['Front', 'Frente'], icon: '🛎️', alwaysShow: true },
     { key: 'drinks', en: 'Drinks', es: 'Bebidas', short: ['Drinks', 'Bebidas'], icon: '🧋' },
     { key: 'sweets', en: 'Sweets', es: 'Postres', short: ['Sweets', 'Postres'], icon: '🍮' },
     { key: 'other', en: 'Other', es: 'Otro', short: ['Other', 'Otro'], icon: '📦' },
 ];
 const SECTION_KEYS = new Set(PREP_SECTIONS.map(s => s.key));
 export const sectionOf = (key) => PREP_SECTIONS.find(s => s.key === key) || PREP_SECTIONS[PREP_SECTIONS.length - 1];
+
+// ── Front of house / back of house ────────────────────────────────────
+// Andrew 2026-12-19: "the drinks and cakes are just front of house … give it a
+// toggle so we can move it back and forth just in case we get any item wrong."
+// The side comes from the section; `side` on an item overrides it. Nothing is
+// ever re-filed: flipping an item only writes/clears `side`, so flipping back
+// puts it exactly where it was (and an older app version still reads it fine).
+export const FOH_SECTIONS = new Set(['foh', 'drinks', 'sweets']);
+export const SIDES = ['boh', 'foh'];
+export const sideOfSection = (sec) => (FOH_SECTIONS.has(sec) ? 'foh' : 'boh');
+/** Where an item shows: { sec, side, home }. `home` is its stored section. A
+ *  front-of-house item from a kitchen section shows under Front of House; a
+ *  kitchen item stored under Front of House shows under Other. */
+export function placeItem(sec, side) {
+    const home = SECTION_KEYS.has(sec) ? sec : 'other';
+    const s = side === 'foh' || side === 'boh' ? side : sideOfSection(home);
+    let shown = home;
+    if (s === 'foh' && !FOH_SECTIONS.has(home)) shown = 'foh';
+    else if (s === 'boh' && home === 'foh') shown = 'other';
+    return { sec: shown, side: s, home };
+}
+/** What to store in `side` to put an item on that side (null = its section's normal side). */
+export const sideToStore = (home, side) => (side === sideOfSection(home) ? null : side);
+export const sideLabel = (side, es) => side === 'foh' ? (es ? 'Frente' : 'Front of House') : side === 'boh' ? (es ? 'Cocina' : 'Back of House') : (es ? 'Todo' : 'All');
+export const sideShort = (side, es) => side === 'foh' ? (es ? 'Frente' : 'FOH') : (es ? 'Cocina' : 'BOH');
+/** Rows (anything with .item) on one side; 'all' = every row. */
+export const onSide = (rows, side) => (side === 'foh' || side === 'boh' ? rows.filter(r => r.item.side === side) : rows);
+/** Ids on one side, from the raw stored items. null = everything. */
+export function idsOnSide(rawItems, side) {
+    if (side !== 'foh' && side !== 'boh') return null;
+    return Object.entries(rawItems || {}).filter(([, it]) => it && placeItem(it.sec, it.side).side === side).map(([id]) => id);
+}
+// Kitchen-section sauces that front of house makes.
+const FOH_MADE = ['Sweet Chili', 'Creamy Sweet Chili', 'Lime Ranch', 'Chili Oil'];
+// "Portion …" rows sort after the sauces front of house makes.
+const SEC_BASE = { foh: 100 };
 
 // Starting list, built from the menu, the recipe book titles, the old prep
 // board (incl. the custom items the team wrote in), what the inventory
@@ -172,6 +212,19 @@ const SEED = {
         ['Salsa Aguacate', 'Salsa de Aguacate', 'bottles', 2],
         ['Salsa Vegana', 'Salsa Vegana', 'bottles', 2],
     ],
+    foh: [
+        ['Portion Vietnamese Vinaigrette', 'Porcionar Vinagreta Vietnamita', 'cups', 3],
+        ['Portion Vegan Vinaigrette', 'Porcionar Vinagreta Vegana', 'cups', 3],
+        ['Portion Hoisin', 'Porcionar Hoisin', 'cups', 3],
+        ['Portion Peanut Sauce', 'Porcionar Salsa de Cacahuate', 'cups', 3],
+        ['Portion Spicy Peanut Sauce', 'Porcionar Salsa Picante de Cacahuate', 'cups', 3],
+        ['Portion DD Dressing', 'Porcionar Aderezo DD', 'cups', 3],
+        ['Portion Spicy DD', 'Porcionar DD Picante', 'cups', 3],
+        ['Portion Sweet Chili', 'Porcionar Chile Dulce', 'cups', 3],
+        ['Portion Creamy Sweet Chili', 'Porcionar Chile Dulce Cremoso', 'cups', 3],
+        ['Portion Lime Ranch', 'Porcionar Ranch de Limón', 'cups', 3],
+        ['Portion Chili Oil', 'Porcionar Aceite de Chile', 'cups', 3],
+    ],
     rice: [
         ['Fried Rice (base)', 'Arroz Frito (base)', 'pans'],
         ['Salsa Fried Rice', 'Arroz Frito con Salsa', 'pans'],
@@ -223,9 +276,10 @@ export function buildSeedItems() {
     for (const [sec, rows] of Object.entries(SEED)) {
         rows.forEach(([en, es, unit], i) => {
             const id = slugId(en);
-            if (!out[id]) out[id] = { en, es, sec, unit, order: i, by: 'system', atISO: null };
+            if (!out[id]) out[id] = { en, es, sec, unit, order: (SEC_BASE[sec] || 0) + i, by: 'system', atISO: null };
         });
     }
+    for (const en of FOH_MADE) out[slugId(en)].side = 'foh';
     return out;
 }
 
@@ -243,7 +297,7 @@ export function seedUpgradeItems(existing, fromVersion) {
     const from = Number(fromVersion) || 1;
     const out = {};
     for (const [sec, rows] of Object.entries(SEED)) {
-        let prevOrder = -1, step = 0;
+        let prevOrder = (SEC_BASE[sec] || 0) - 1, step = 0;
         for (const [en, es, unit, since = 1] of rows) {
             const id = slugId(en);
             const cur = have[id] || out[id];
@@ -255,6 +309,12 @@ export function seedUpgradeItems(existing, fromVersion) {
         }
     }
     return out;
+}
+/** v3: the sauces front of house makes, if this store still has them where
+ *  they started and nobody picked a side. Returns the ids to flip. */
+export function seedUpgradeSides(existing, fromVersion) {
+    if ((Number(fromVersion) || 1) >= 3) return [];
+    return FOH_MADE.map(slugId).filter(id => { const it = existing?.[id]; return it && it.en && it.sec === 'sauces' && !it.side; });
 }
 
 export const newItemId = () => 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -275,7 +335,7 @@ const UNIT_ES = { pan: 'bandeja', pans: 'bandejas', tray: 'charola', trays: 'cha
     bottle: 'botella', bottles: 'botellas', bucket: 'cubeta', buckets: 'cubetas', bag: 'bolsa', bags: 'bolsas',
     gallon: 'galón', gallons: 'galones', batch: 'tanda', batches: 'tandas', quart: 'cuarto', quarts: 'cuartos',
     plate: 'plato', plates: 'platos', piece: 'pieza', pieces: 'piezas', case: 'caja', cases: 'cajas',
-    container: 'recipiente', containers: 'recipientes', lb: 'lb', lbs: 'lbs', each: 'c/u', jar: 'frasco', jars: 'frascos', rolls: 'rollos' };
+    cup: 'vasito', cups: 'vasitos', container: 'recipiente', containers: 'recipientes', lb: 'lb', lbs: 'lbs', each: 'c/u', jar: 'frasco', jars: 'frascos', rolls: 'rollos' };
 export function unitLabel(unit, es) {
     const u = String(unit || '').trim();
     if (!es || !u) return u;
@@ -335,7 +395,7 @@ export function normalizeItems(raw) {
         out.push({
             id, en,
             es: String(it.es || '').trim() || en,
-            sec: SECTION_KEYS.has(it.sec) ? it.sec : 'other',
+            ...placeItem(it.sec, it.side),   // sec (where it shows), side, home
             unit: String(it.unit || '').trim(),
             order: Number.isFinite(it.order) ? it.order : 999,
             by: it.by || '', atISO: it.atISO || null,
@@ -483,6 +543,7 @@ export function groupBySection(items, opts = {}) {
     return out;
 }
 
+export const foldName = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
 export function matchesSearch(it, q) {
     const s = String(q || '').trim().toLowerCase();
     if (!s) return true;
@@ -547,6 +608,7 @@ export function firstOpenDay(pick) { return (pick?.days || []).find(d => !pick.d
 
 /** Calendar: for each day of the week, the lines prepping that day plus the
  *  lines due that day. */
+const bySideThenName = (a, b) => (a.item.side === 'foh' ? 1 : 0) - (b.item.side === 'foh' ? 1 : 0) || a.item.en.localeCompare(b.item.en);
 export function buildWeekCalendar(rows, weekKeys) {
     const set = new Set(weekKeys);
     const cal = Object.fromEntries(weekKeys.map(k => [k, { prep: [], due: [] }]));
@@ -555,8 +617,8 @@ export function buildWeekCalendar(rows, weekKeys) {
         if (r.pick.need && set.has(r.pick.need)) cal[r.pick.need].due.push(r);
     }
     for (const k of weekKeys) {
-        cal[k].prep.sort((a, b) => a.item.en.localeCompare(b.item.en));
-        cal[k].due.sort((a, b) => a.item.en.localeCompare(b.item.en));
+        cal[k].prep.sort(bySideThenName);
+        cal[k].due.sort(bySideThenName);
     }
     return cal;
 }
@@ -580,6 +642,8 @@ function printShell(title, body, { landscape = false, es = false, portraitGrid =
         .day h3{margin:0;font-size:11px;background:#255a37;color:#fff;padding:4px 6px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
         .day.today h3{background:#b45309}
         .day ul{list-style:none;margin:0;padding:4px 6px} .day li{font-size:10.5px;padding:2px 0;border-bottom:1px dotted #ccc}
+        .sb{font-size:15px;font-weight:800;color:#fff;background:#255a37;padding:5px 9px;margin:16px 0 6px;border-radius:4px;break-after:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact} .sb span{font-weight:500}
+        .day li.sd{font-size:9px;font-weight:800;color:#255a37;text-transform:uppercase;border:0;padding:4px 0 1px}
         .day li.d{text-decoration:line-through;color:#777} .day .due{font-size:9.5px;color:#b45309;padding:2px 6px 4px}
         .no-print{position:sticky;top:0;background:#255a37;padding:10px;text-align:center;margin:-16px -16px 12px}
         .no-print button{padding:10px 20px;font-size:15px;font-weight:bold;border:none;border-radius:8px;margin:0 6px;cursor:pointer}
@@ -590,40 +654,54 @@ function printShell(title, body, { landscape = false, es = false, portraitGrid =
     <div class="no-print"><button class="bc" onclick="try{window.close()}catch(e){} setTimeout(function(){if(!window.closed){history.back()}},300)">✕ ${esc(es ? 'Cerrar' : 'Close')}</button><button class="bp" onclick="window.print()">🖨️ ${esc(es ? 'Imprimir' : 'Print')}</button></div>
     ${body}</body></html>`;
 }
-function header(title, { storeLabel, staffName, now, extra, es, weekLabel }) {
-    return `<h1>${esc(title)}${storeLabel ? ' — ' + esc(storeLabel) : ''}${weekLabel ? ` <span class="wk">${es ? 'Semana' : 'Week of'} ${esc(weekLabel)}</span>` : ''}</h1>
+function header(title, { storeLabel, staffName, now, extra, es, weekLabel, side }) {
+    return `<h1>${esc(title)}${side === 'foh' || side === 'boh' ? ' · ' + esc(sideLabel(side, es)) : ''}${storeLabel ? ' — ' + esc(storeLabel) : ''}${weekLabel ? ` <span class="wk">${es ? 'Semana' : 'Week of'} ${esc(weekLabel)}</span>` : ''}</h1>
         <div class="meta">${es ? 'Impreso' : 'Printed'} ${esc(printStamp(now))}${staffName ? ` · ${es ? 'por' : 'by'} ` + esc(staffName) : ''}${extra ? ' · ' + esc(extra) : ''}</div>`;
 }
+const sideBar = (x, es, n) => `<div class="sb">${esc(sideLabel(x, es))} <span>(${n})</span></div>`;
 const nm = (it, es) => (es ? (it.es || it.en) : it.en);
 const daysText = (pick, es) => pick.days.map(d => dayLabel(d, es) + (pick.done[d] ? ' ✓' : '')).join(', ');
 
+// Every sheet takes side: 'all' (default) | 'foh' | 'boh'.
 /** Whole list — every item by section, a ☐ to tick, picked ones shaded. */
-export function buildFullListHtml({ items, picks, es, storeLabel, staffName, weekLabel = '', now = new Date() }) {
-    const groups = groupBySection(items);
+export function buildFullListHtml({ items: all, picks, es, storeLabel, staffName, weekLabel = '', now = new Date(), side = 'all' }) {
+    const items = side === 'all' ? all : all.filter(i => i.side === side);
     const nPicked = items.filter(i => picks[i.id]).length;
-    let body = header(es ? 'Lista de Prep' : 'Prep List', { es, storeLabel, staffName, now, weekLabel, extra: `${items.length} ${es ? 'artículos' : 'items'} · ${nPicked} ${es ? 'para preparar' : 'to prep'}` });
-    for (const g of groups) {
+    let body = header(es ? 'Lista de Prep' : 'Prep List', { es, side, storeLabel, staffName, now, weekLabel, extra: `${items.length} ${es ? 'artículos' : 'items'} · ${nPicked} ${es ? 'para preparar' : 'to prep'}` });
+    // Kitchen's sections first, then front of house's — each side under its own bar.
+    for (const x of SIDES) {
+      const mine = items.filter(i => i.side === x);
+      if (!mine.length) continue;
+      if (side === 'all') body += sideBar(x, es, mine.length);
+      for (const g of groupBySection(mine)) {
         body += `<h2>${esc(g.section.icon)} ${esc(es ? g.section.es : g.section.en)}</h2><table class="fx"><colgroup><col style="width:24px"><col style="width:34%"><col style="width:9%"><col style="width:22%"><col style="width:11%"><col></colgroup><tr><th></th><th>${es ? 'Artículo' : 'Item'}</th><th>${es ? 'Unidad' : 'Unit'}</th><th>${es ? 'Marcado por' : 'Picked by'}</th><th>${es ? 'Para' : 'Need by'}</th><th>${es ? 'Días de prep' : 'Prep days'}</th></tr>`;
         for (const it of g.items) {
             const p = picks[it.id];
             body += `<tr class="${p ? 'on' : ''}"><td class="box">${p ? '■' : '☐'}</td><td>${esc(nm(it, es))}${p && p.qty ? ` <b>· ${esc(p.qty)}</b>` : ''}</td><td class="s">${esc(unitLabel(it.unit, es))}</td><td class="s">${p ? esc(stampLine(p.by, p.atISO)) : ''}</td><td class="s w">${p && p.need ? esc(dayLabel(p.need, es)) : ''}</td><td class="s">${p ? esc(daysText(p, es)) : ''}</td></tr>`;
         }
         body += `</table>`;
+      }
     }
     return printShell(es ? 'DD Mau Lista de Prep' : 'DD Mau Prep List', body, { es });
 }
 
-/** The To-prep list — only the picked lines, with their plan. */
-export function buildPickedHtml({ rows, es, storeLabel, staffName, today, weekLabel = '', now = new Date(), title = '' }) {
+/** The To-prep list — only the picked lines, with their plan. With both sides
+ *  on it, the kitchen's lines come first, then front of house's. */
+export function buildPickedHtml({ rows: all, es, storeLabel, staffName, today, weekLabel = '', now = new Date(), title = '', side = 'all' }) {
+    const rows = onSide(all, side);
     // title: set when printing a History entry (when it was saved).
-    let body = header(title ? `${es ? 'Historial' : 'History'} · ${title}` : (es ? 'Para Preparar' : 'To Prep'), { es, storeLabel, staffName, now, weekLabel, extra: `${rows.length} ${es ? 'artículos' : 'items'}` });
-    body += `<table><tr><th></th><th>${es ? 'Artículo' : 'Item'}</th><th>${es ? 'Cantidad' : 'Amount'}</th><th>${es ? 'Para' : 'Need by'}</th><th>${es ? 'Días de prep' : 'Prep days'}</th><th>${es ? 'Marcado por' : 'Picked by'}</th></tr>`;
-    for (const r of sortPicked(rows, today)) {
-        const p = r.pick;
-        const st = pickStatus(p, today);
-        body += `<tr><td class="box">${st === 'done' ? '☑' : '☐'}</td><td>${esc(nm(r.item, es))}${p.note ? `<div class="note">${esc(p.note)}</div>` : ''}</td><td>${esc(p.qty || unitLabel(r.item.unit, es) || '')}</td><td class="w">${p.need ? esc(dayLabel(p.need, es)) : '—'}</td><td>${p.days.length ? esc(daysText(p, es)) : (es ? '— sin día —' : '— no day —')}</td><td class="s">${esc(stampLine(p.by, p.atISO))}</td></tr>`;
+    let body = header(title ? `${es ? 'Historial' : 'History'} · ${title}` : (es ? 'Para Preparar' : 'To Prep'), { es, side, storeLabel, staffName, now, weekLabel, extra: `${rows.length} ${es ? 'artículos' : 'items'}` });
+    const parts = SIDES.map(x => [x, onSide(rows, x)]).filter(([, r]) => r.length);
+    for (const [x, part] of parts.length > 1 ? parts : [[null, rows]]) {
+        if (x) body += sideBar(x, es, part.length);
+        body += `<table class="fx"><colgroup><col style="width:24px"><col style="width:30%"><col style="width:12%"><col style="width:11%"><col style="width:18%"><col></colgroup><tr><th></th><th>${es ? 'Artículo' : 'Item'}</th><th>${es ? 'Cantidad' : 'Amount'}</th><th>${es ? 'Para' : 'Need by'}</th><th>${es ? 'Días de prep' : 'Prep days'}</th><th>${es ? 'Marcado por' : 'Picked by'}</th></tr>`;
+        for (const r of sortPicked(part, today)) {
+            const p = r.pick;
+            const st = pickStatus(p, today);
+            body += `<tr><td class="box">${st === 'done' ? '☑' : '☐'}</td><td>${esc(nm(r.item, es))}${p.note ? `<div class="note">${esc(p.note)}</div>` : ''}</td><td>${esc(p.qty || unitLabel(r.item.unit, es) || '')}</td><td class="w">${p.need ? esc(dayLabel(p.need, es)) : '—'}</td><td>${p.days.length ? esc(daysText(p, es)) : (es ? '— sin día —' : '— no day —')}</td><td class="s">${esc(stampLine(p.by, p.atISO))}</td></tr>`;
+        }
+        body += `</table>`;
     }
-    body += `</table>`;
     return printShell(es ? 'DD Mau Para Preparar' : 'DD Mau To Prep', body, { es });
 }
 
@@ -631,16 +709,20 @@ export function buildPickedHtml({ rows, es, storeLabel, staffName, today, weekLa
  *  before in front when some of the list is prepped early. */
 // portraitGrid: the iOS/Android app printer ignores @page landscape, so the
 // app prints the week as 3 days × 2 rows on a portrait page instead.
-export function buildCalendarHtml({ rows, weekKeys, es, storeLabel, staffName, today, now = new Date(), portraitGrid = false }) {
+export function buildCalendarHtml({ rows: all, weekKeys, es, storeLabel, staffName, today, now = new Date(), portraitGrid = false, side = 'all' }) {
+    const rows = onSide(all, side);
     const cal = buildWeekCalendar(rows, weekKeys);
-    let body = header(es ? 'Calendario de Prep' : 'Prep Week', { es, storeLabel, staffName, now, extra: weekRangeLabel(weekKeys[weekKeys.length - 6], es) });
+    const split = side === 'all' && SIDES.every(x => weekKeys.some(k => cal[k].prep.some(r => r.item.side === x)));   // both teams on it → name each
+    let body = header(es ? 'Calendario de Prep' : 'Prep Week', { es, side, storeLabel, staffName, now, extra: weekRangeLabel(weekKeys[weekKeys.length - 6], es) });
     body += `<div class="cal">`;
     for (const k of weekKeys) {
         const c = cal[k];
         body += `<div class="day${k === today ? ' today' : ''}"><h3>${esc(weekdayLong(k, es))} ${esc(monthDay(k))}</h3><ul>`;
         if (!c.prep.length) body += `<li style="color:#aaa;border:0">—</li>`;
+        let at = null;
         for (const r of c.prep) {
             const d = r.pick.done[k];
+            if (split && r.item.side !== at) { at = r.item.side; body += `<li class="sd">${esc(sideLabel(at, es))}</li>`; }
             body += `<li class="${d ? 'd' : ''}">${d ? '✓' : '☐'} ${esc(nm(r.item, es))}${r.pick.qty ? ` · ${esc(r.pick.qty)}` : ''}</li>`;
         }
         body += `</ul>`;
@@ -664,7 +746,7 @@ export function snapshotPicks(rawPicks, rawItems, onlyIds = null) {
         const it = rawItems?.[id];
         if (!it || !String(it.en || '').trim()) continue; // item gone — nothing readable to keep
         picks[id] = JSON.parse(JSON.stringify(p));
-        items[id] = { en: String(it.en), es: String(it.es || it.en), sec: SECTION_KEYS.has(it.sec) ? it.sec : 'other', unit: String(it.unit || '') };
+        items[id] = { en: String(it.en), es: String(it.es || it.en), sec: SECTION_KEYS.has(it.sec) ? it.sec : 'other', unit: String(it.unit || ''), ...(it.side ? { side: it.side } : {}) };
     }
     return { picks, items, count: Object.keys(picks).length };
 }
@@ -686,7 +768,7 @@ export function planRestore(snap, curItems, curPicks) {
         if (!target) {
             if (!saved) continue;
             target = id;
-            outItems[id] = { en: saved.en, es: saved.es || saved.en, sec: saved.sec || 'other', unit: saved.unit || '', order: 999, by: 'restore', atISO: null };
+            outItems[id] = { en: saved.en, es: saved.es || saved.en, sec: saved.sec || 'other', unit: saved.unit || '', order: 999, by: 'restore', atISO: null, ...(saved.side ? { side: saved.side } : {}) };
             byName.set(fold(saved.en), id);
         }
         if (normalizePick(curPicks?.[target]) || outPicks[target]) continue;  // marked now → keep today's
@@ -750,7 +832,7 @@ export function archivedMadeRows(entries, liveRows) {
             const days = pick.days.filter(d => pick.done[d] && !liveDays.has(`${id}|${d}`) && !seen.has(`${id}|${d}`));
             if (!days.length) continue;
             days.forEach(d => seen.add(`${id}|${d}`));
-            out.push({ id: `${e.id}:${id}`, archived: true, item: { id, en: it.en, es: it.es || it.en, sec: it.sec, unit: it.unit, order: 0 }, pick: { ...pick, days, need: null } });
+            out.push({ id: `${e.id}:${id}`, archived: true, item: { id, en: it.en, es: it.es || it.en, ...placeItem(it.sec, it.side), unit: it.unit, order: 0 }, pick: { ...pick, days, need: null } });
         }
     }
     return out;

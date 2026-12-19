@@ -9,7 +9,10 @@ vi.mock('../firebase', () => ({ db: {} }));
 vi.mock('firebase/firestore', () => {
     const DEL = { __del: true };
     class FieldPath { constructor(...s) { this.segs = s; } }
-    const fire = (path) => { for (const cb of h.listeners[path] || []) cb({ exists: () => !!h.docs[path], data: () => structuredClone(h.docs[path]) }); };
+    const colDocs = (path) => ({ docs: Object.entries(h.docs).filter(([k]) => k.startsWith(path + '/'))
+        .sort((a, b) => String(b[1].savedAt).localeCompare(String(a[1].savedAt)))
+        .map(([k, v]) => ({ id: k.split('/').pop(), data: () => structuredClone(v) })) });
+    const fire = (path) => { const col = path.split('/')[0]; if (path !== col) for (const cb of h.listeners[col] || []) cb(colDocs(col)); for (const cb of h.listeners[path] || []) cb({ exists: () => !!h.docs[path], data: () => structuredClone(h.docs[path]) }); };
     const setIn = (obj, segs, v) => {
         let o = obj;
         for (const s of segs.slice(0, -1)) { if (!o[s] || typeof o[s] !== 'object') o[s] = {}; o = o[s]; }
@@ -23,10 +26,8 @@ vi.mock('firebase/firestore', () => {
             : ({ path: (a && a.isCol ? [a.path, ...segs] : segs).join('/') }),
         collection: (_db, name) => ({ path: name, isCol: true }),
         query: (col) => col, orderBy: () => null, limit: () => null,
-        getDocs: async (col) => ({ docs: Object.entries(h.docs).filter(([k]) => k.startsWith(col.path + '/'))
-            .sort((a, b) => String(b[1].savedAt).localeCompare(String(a[1].savedAt)))
-            .map(([k, v]) => ({ id: k.split('/').pop(), data: () => structuredClone(v) })) }),
-        onSnapshot: (ref, cb) => { (h.listeners[ref.path] ||= []).push(cb); setTimeout(() => cb({ exists: () => !!h.docs[ref.path], data: () => structuredClone(h.docs[ref.path]) }), 0); return () => {}; },
+        getDocs: async (col) => colDocs(col.path),
+        onSnapshot: (ref, cb) => { (h.listeners[ref.path] ||= []).push(cb); setTimeout(() => cb(ref.isCol ? colDocs(ref.path) : { exists: () => !!h.docs[ref.path], data: () => structuredClone(h.docs[ref.path]) }), 0); return () => { h.listeners[ref.path] = h.listeners[ref.path].filter(f => f !== cb); }; },
         updateDoc: vi.fn(async (ref, ...args) => {
             if (!h.docs[ref.path]) throw new Error('not-found');
             const pairs = [];
@@ -217,7 +218,7 @@ describe('Front of House', () => {
         const staff2 = [...staffList, { id: 9, name: 'Server One', role: 'Server', scheduleSide: 'foh' }];
         render(<PrepPlanner language="en" staffName="Server One" storeLocation="webster" staffList={staff2} />);
         await act(async () => { await new Promise(res => setTimeout(res, 5)); });
-        expect(screen.getByText(/Front of house: add your sauces/)).toBeTruthy();
+        expect(screen.getByText('Portion Peanut Sauce')).toBeTruthy();   // front of house's own prep is listed
         fireEvent.change(screen.getByLabelText('Search prep'), { target: { value: 'Peanut sauce cups' } });
         await act(async () => { fireEvent.click(screen.getByText(/Add "Peanut sauce cups"/)); });
         const dialog = screen.getByRole('dialog');
@@ -270,7 +271,7 @@ describe('sticker items upgrade (seed v2)', () => {
         h.docs[PATH] = { items: v1, picks: { 's-crab-rangoons': { by: 'Cook One', atISO: 'x', need: null, qty: '2', note: '', days: {}, done: {} } }, seedVersion: 1 };
         await mount();
         const d = h.docs[PATH];
-        expect(d.seedVersion).toBe(2);
+        expect(d.seedVersion).toBe(3);
         expect(d.items['s-thai-basil']).toMatchObject({ en: 'Thai Basil', sec: 'veggies' });
         expect(d.items['s-simple-syrup'].sec).toBe('drinks');
         expect(d.items[ROLLS]).toBeUndefined();              // not resurrected
@@ -583,5 +584,167 @@ describe('bug sweep 2026-12-18', () => {
         await act(async () => { await vi.waitFor(() => expect(h.docs['ops/prepPlan_maryland']).toBeTruthy()); });
         expect(list()[ROLLS].qty).toBe('5 trays');
         expect(h.docs['ops/prepPlan_maryland'].weeks).toEqual({});
+    });
+});
+
+describe('front of house / back of house (2026-12-19)', () => {
+    const id = slugId;
+    const marks = (names) => Object.fromEntries(names.map(n => [id(n), { by: 'Cook One', atISO: '2026-12-19T16:00:00Z', days: {}, done: {} }]));
+    const seedWith = async (names) => {
+        const { buildSeedItems, SEED_VERSION } = await import('../data/prepPlan');
+        h.docs[PATH] = { items: buildSeedItems(), weeks: { [WK]: marks(names) }, picks: {}, seedVersion: SEED_VERSION };
+    };
+    const openPlan = () => act(async () => { fireEvent.click(screen.getByRole('tab', { name: /To prep/ })); });
+    const show = (name) => act(async () => { fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Show' })).getByRole('radio', { name })); });
+    const card = (n) => screen.queryByRole('group', { name: `Prep days — ${n}` });
+
+    it('the list update only ADDS: every item, mark and date already there is untouched', async () => {
+        const { buildSeedItems } = await import('../data/prepPlan');
+        const items = buildSeedItems();
+        for (const k of Object.keys(items)) { if (items[k].sec === 'foh') delete items[k]; else delete items[k].side; }
+        delete items[id('Lime Ranch')];   // this store deleted one of the four
+        items.cX = { en: 'Flank Steak', es: 'Flank Steak', sec: 'proteins', unit: '', order: 40, by: 'Cook One', atISO: 'x' };
+        const weeks = { [NEXT]: { ...marks(['Sweet Chili', 'Brisket (sliced)']), cX: { by: 'A', atISO: 'x', need: addDays(NEXT, 2), days: { [NEXT]: true } } } };
+        h.docs[PATH] = structuredClone({ items, weeks, picks: {}, seedVersion: 2 });
+        await mount();
+        const d = h.docs[PATH];
+        expect(d.seedVersion).toBe(3);
+        expect(d.weeks).toEqual(weeks);
+        for (const [k, it] of Object.entries(items)) {
+            const { side, ...rest } = d.items[k];
+            expect(rest).toEqual(it);
+            expect(side).toBe(['s-sweet-chili', 's-creamy-sweet-chili', 's-chili-oil'].includes(k) ? 'foh' : undefined);
+        }
+        expect(d.items[id('Lime Ranch')]).toBeUndefined();
+        const added = Object.keys(d.items).filter(k => !items[k]);
+        expect(added).toHaveLength(11);
+        expect(added.every(k => k.startsWith('s-portion-') && d.items[k].sec === 'foh')).toBe(true);
+        // Front of House section: what they make first, then the portioning.
+        const foh = document.querySelector('[data-prep-sec="foh"]').textContent;
+        expect(foh.indexOf('Sweet Chili')).toBeLessThan(foh.indexOf('Portion Vietnamese'));
+    });
+
+    it('To prep shows All, Front or Back; the next person on a shared iPad starts on All', async () => {
+        await seedWith(['Thai Tea', 'Flan', 'Sweet Chili', 'Brisket (sliced)']);
+        const r = await mount();
+        await openPlan();
+        expect(['Thai Tea', 'Flan', 'Sweet Chili', 'Brisket (sliced)'].every(card)).toBe(true);
+        await show(/Front of House 3/);
+        expect(card('Thai Tea') && card('Flan') && card('Sweet Chili')).toBeTruthy();
+        expect(card('Brisket (sliced)')).toBeNull();
+        await show(/Back of House 1/);
+        expect(card('Brisket (sliced)')).toBeTruthy();
+        expect(card('Thai Tea')).toBeNull();
+        r.unmount();
+        const same = await mount();
+        expect(card('Thai Tea')).toBeNull();          // remembered for the same person
+        same.unmount();
+        await mount({ staffName: 'Andrew Shih' });
+        expect(card('Thai Tea')).toBeTruthy();
+    });
+
+    it('Clear & save and Move on one side never touch the other side', async () => {
+        await seedWith(['Thai Tea', 'Flan', 'Brisket (sliced)']);
+        await mount();
+        await openPlan();
+        await show(/Front of House/);
+        const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+        await act(async () => { fireEvent.click(screen.getByText('Clear & save · FOH')); });
+        expect(ask.mock.calls.at(-1)[0]).toMatch(/Front of House list .*2 items.*Back of House’s list stays as it is/);
+        expect(Object.keys(list())).toEqual([id('Brisket (sliced)')]);
+        const saved = Object.entries(h.docs).find(([k]) => k.startsWith('prepHistory_webster/'))[1];
+        expect(saved).toMatchObject({ side: 'foh', count: 2 });
+
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show All' })); });
+        await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /All prep/ })); });
+        await act(async () => { fireEvent.click(rowBtn('Thai Tea')); });
+        await openPlan();
+        await show(/Back of House/);
+        await act(async () => { fireEvent.click(screen.getByText('Move week · BOH')); });
+        await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByText('Next week')); });
+        expect(Object.keys(list())).toEqual([id('Thai Tea')]);
+        expect(Object.keys(list(NEXT))).toEqual([id('Brisket (sliced)')]);
+    });
+
+    it('one tap flips an item to the other side and back — one field, marks kept', async () => {
+        await seedWith(['Lime Wedges']);
+        await mount();
+        await openPlan();
+        const before = structuredClone(h.docs[PATH].items[id('Lime Wedges')]), mark = structuredClone(list());
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Lime Wedges is Back of House — switch to Front/ })); });
+        expect(h.updates.at(-1)[0]).toBe(`items.${id('Lime Wedges')}.side`);
+        expect(h.docs[PATH].items[id('Lime Wedges')]).toEqual({ ...before, side: 'foh' });
+        expect(list()).toEqual(mark);
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Lime Wedges is Front of House — switch to Back/ })); });
+        expect(h.docs[PATH].items[id('Lime Wedges')]).toEqual(before);
+        // …and from All prep → Edit list; it moves under Front of House there.
+        await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /All prep/ })); });
+        await act(async () => { fireEvent.click(screen.getByText(/Edit list/)); });
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Lime Wedges is Back/ })); });
+        expect(document.querySelector('[data-prep-sec="foh"]').textContent).toContain('Lime Wedges');
+        expect(document.querySelector('[data-prep-sec="veggies"]').textContent).not.toContain('Lime Wedges');
+    });
+
+    it('Print: All unless picked; a side prints only its own items', async () => {
+        await seedWith(['Thai Tea', 'Brisket (sliced)']);
+        const write = vi.fn();
+        vi.spyOn(window, 'open').mockReturnValue({ document: { write, close: () => {} }, focus: () => {}, print: () => {} });
+        await mount();
+        const print = async (side, what) => {
+            await act(async () => { fireEvent.click(screen.getByText('Print')); });
+            const dlg = within(screen.getByRole('dialog'));
+            expect(dlg.getByRole('radio', { name: /^All/ }).getAttribute('aria-checked')).toBe('true');
+            if (side) await act(async () => { fireEvent.click(dlg.getByRole('radio', { name: side })); });
+            await act(async () => { fireEvent.click(dlg.getByText(what)); });
+            return write.mock.calls.at(-1)[0];
+        };
+        const all = await print(null, /To-prep list/);
+        expect(all).toContain('Thai Tea'); expect(all).toContain('Brisket');
+        expect(all.indexOf('Back of House')).toBeLessThan(all.indexOf('Front of House'));
+        const foh = await print(/Front/, /To-prep list/);
+        expect(foh).toContain('To Prep · Front of House'); expect(foh).toContain('Thai Tea'); expect(foh).not.toContain('Brisket');
+        const boh = await print(/Back/, /Whole prep list/);
+        expect(boh).toContain('Prep List · Back of House'); expect(boh).toContain('Brisket'); expect(boh).not.toContain('Thai Tea');
+    });
+
+    it('taking off what someone else marked asks first', async () => {
+        await seedWith(['Thai Tea']);
+        await mount({ staffName: 'Andrew Shih' });
+        const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+        await act(async () => { fireEvent.click(rowBtn('Thai Tea')); });
+        expect(ask.mock.calls.at(-1)[0]).toMatch(/Cook One put Thai Tea on the list/);
+        expect(list()[id('Thai Tea')]).toBeTruthy();
+        ask.mockReturnValue(true);
+        await act(async () => { fireEvent.click(rowBtn('Thai Tea')); });
+        expect(list()[id('Thai Tea')]).toBeUndefined();
+    });
+
+    it('two people tapping “made” on the same item: the second tap asks instead of undoing it', async () => {
+        await seedWith(['Thai Tea']);
+        const day = addDays(WK, 5);
+        h.docs[PATH].weeks[WK][id('Thai Tea')] = { by: 'Cook One', atISO: 'x', days: { [day]: true }, done: { [day]: { by: 'Cook One', atISO: '2026-12-19T17:00:00Z' } } };
+        await mount({ staffName: 'Andrew Shih' });
+        await openPlan();
+        const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+        const made = () => screen.getAllByRole('button', { pressed: true }).find(b => /✓ Thai Tea/.test(b.textContent));
+        await act(async () => { fireEvent.click(made()); });
+        expect(ask.mock.calls.at(-1)[0]).toMatch(/Cook One marked this made/);
+        expect(list()[id('Thai Tea')].done[day].by).toBe('Cook One');
+        ask.mockReturnValue(true);
+        await act(async () => { fireEvent.click(made()); });
+        expect(list()[id('Thai Tea')].done).toEqual({});
+    });
+
+    it('editing an item saves only what was changed, not over a teammate’s edit', async () => {
+        await seedWith([]);
+        await mount();
+        await act(async () => { fireEvent.click(screen.getByText(/Edit list/)); });
+        await act(async () => { fireEvent.click(within(rowBtn('Flan').parentElement).getByLabelText('Edit')); });
+        const dlg = within(screen.getByRole('dialog'));
+        const { updateDoc } = await import('firebase/firestore');
+        await act(async () => { await updateDoc({ path: PATH }, `items.${id('Flan')}.en`, 'Coconut Flan'); });
+        fireEvent.change(dlg.getByLabelText('Unit'), { target: { value: 'trays' } });
+        await act(async () => { fireEvent.click(dlg.getByText('Save')); });
+        expect(h.docs[PATH].items[id('Flan')]).toMatchObject({ en: 'Coconut Flan', unit: 'trays', sec: 'sweets' });
     });
 });

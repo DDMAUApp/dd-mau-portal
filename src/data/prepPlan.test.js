@@ -258,3 +258,28 @@ describe('one list per week', () => {
         expect(r.moved).toEqual([['2026-12-14', 'a']]);
     });
 });
+
+describe('front / back of house', () => {
+    it('side comes from the section; a flip changes where it shows and never its stored section', async () => {
+        const { placeItem, sideToStore } = await import('./prepPlan');
+        expect(placeItem('drinks')).toEqual({ sec: 'drinks', side: 'foh', home: 'drinks' });
+        expect(placeItem('sauces')).toEqual({ sec: 'sauces', side: 'boh', home: 'sauces' });
+        expect(placeItem('sauces', 'foh')).toEqual({ sec: 'foh', side: 'foh', home: 'sauces' });
+        expect(placeItem('sweets', 'boh')).toEqual({ sec: 'sweets', side: 'boh', home: 'sweets' });
+        expect(placeItem('foh', 'boh')).toEqual({ sec: 'other', side: 'boh', home: 'foh' });
+        expect(placeItem('nope', 'junk')).toEqual({ sec: 'other', side: 'boh', home: 'other' });
+        expect([sideToStore('sauces', 'foh'), sideToStore('sauces', 'boh'), sideToStore('drinks', 'foh')]).toEqual(['foh', null, null]);
+    });
+    it('a saved and restored item keeps its side', async () => {
+        const { snapshotPicks, planRestore } = await import('./prepPlan');
+        const snap = snapshotPicks({ a: { by: 'X', atISO: 't' } }, { a: { en: 'Lime Ranch', sec: 'sauces', side: 'foh' } });
+        expect(planRestore(snap, {}, {}).items.a).toMatchObject({ sec: 'sauces', side: 'foh' });
+    });
+    it('the week calendar names each team only when both are on it', () => {
+        const items = normalizeItems({ a: { en: 'Flan', sec: 'sweets' }, b: { en: 'Tripe', sec: 'proteins' } });
+        const rows = items.map(i => ({ id: i.id, item: i, pick: pick({ days: ['2026-12-21'] }) }));
+        const base = { rows, weekKeys: weekDays('2026-12-21'), es: false, today: '2026-12-19' };
+        expect(buildCalendarHtml(base)).toMatch(/Back of House<.*Tripe.*Front of House<.*Flan/s);
+        expect(buildCalendarHtml({ ...base, side: 'foh' })).not.toContain('Tripe');
+    });
+});

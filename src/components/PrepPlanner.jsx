@@ -13,7 +13,11 @@
 //               list. Pick the week first, then mark. "Move week" sends a list
 //               made for the wrong week to the right one; "Clear & save" puts
 //               the whole list in History and empties that week.
-//   Print     — whole list · to-prep list · week calendar (stamped with the
+//   Sides     — every item is front of house or back of house (from its
+//               section; one tap flips it, Andrew 2026-12-19). To prep can show
+//               All / Front / Back, and then Clear & save, Move week, Set prep
+//               days and Clear made only touch the side you're looking at.
+//   Print     — All / Front / Back (All unless picked): whole list · to-prep list · week calendar (stamped with the
 //               store, date/time and who printed it).
 //
 // Saves live, field-by-field (see src/data/prepPlan.js), so the whole team can
@@ -29,10 +33,11 @@ import ModalPortal from './ModalPortal';
 import {
     snapshotPicks, planRestore, weekChipKeys, plannedCountByWeek, archivedMadeRows,
     weeksWithLegacy, planMove, planUndo, unfinishedIds, retargetSnapshot, isMade,
-    unitLabel, PREP_SECTIONS, SEED_VERSION, buildSeedItems, seedUpgradeItems, newItemId, sectionOf,
+    unitLabel, PREP_SECTIONS, SEED_VERSION, buildSeedItems, seedUpgradeItems, seedUpgradeSides, newItemId, sectionOf,
     chiDayKey, addDays, weekDays, planWeekStart, openDaysFrom, weekdayShort, monthDay, dayLabel, relDayLabel, weekRangeLabel,
     stampLine, normalizeItems, normalizePick, normalizePicks, groupBySection, matchesSearch,
     pickStatus, suggestPrepDay, stableSortPicked, buildWeekCalendar,
+    placeItem, sideToStore, sideOfSection, sideLabel, sideShort, onSide, idsOnSide, foldName, SIDES,
     buildFullListHtml, buildPickedHtml, buildCalendarHtml,
 } from '../data/prepPlan';
 
@@ -96,6 +101,7 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     const [weeks, setWeeks] = useState({});      // { mondayKey: { itemId: raw mark } }
     const [legacy, setLegacy] = useState(() => new Set());   // 'week:item' marks still in the old `picks` list
     const [loaded, setLoaded] = useState(false);
+    const [last, setLast] = useState(null);      // last change on the list, by anyone
     const seededRef = useRef(new Set());
 
     // Housekeeping, at most one transaction at a time:
@@ -148,6 +154,8 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
                 setWeeks(w.weeks);
                 setLegacy(new Set(w.moved.map(m => m.join(':'))));
                 setLoaded(true);
+                // (A change still on its way up has no time yet — keep the line as it was.)
+                if (d.updatedBy && typeof d.updatedAt?.toDate === 'function') setLast({ by: d.updatedBy, atISO: d.updatedAt.toDate().toISOString() });
                 tidy(d);
                 // One-time catalog upgrade: add seed rows newer than this
                 // doc's seedVersion, field by field (never touches the team's
@@ -162,6 +170,7 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
                         const add = seedUpgradeItems(cur.items, cur.seedVersion);
                         const pairs = [];
                         for (const [id, it] of Object.entries(add)) pairs.push(new FieldPath('items', id), it);
+                        for (const id of seedUpgradeSides(cur.items, cur.seedVersion)) pairs.push(new FieldPath('items', id, 'side'), 'foh');
                         t.update(ref, ...pairs, 'seedVersion', SEED_VERSION);
                     }), undefined, { label: 'prepPlan:seedUpgrade' }).catch(e => {
                         console.warn('[prepPlan] seed upgrade failed:', e?.message);
@@ -244,11 +253,12 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     const pickedRows = useMemo(() => allRows.filter(r => r.wk === weekKey), [allRows, weekKey]);
     const picks = useMemo(() => Object.fromEntries(pickedRows.map(r => [r.id, r.pick])), [pickedRows]);
     const perWeek = useMemo(() => plannedCountByWeek(allRows), [allRows]);
-    // Newest past week that still has something not made.
-    const leftover = useMemo(() => {
-        const wk = Object.keys(weeks).filter(k => k < thisWeek).sort().reverse().find(k => unfinishedIds(weeks[k], id => itemById.has(id)).length);
-        return wk ? { wk, ids: unfinishedIds(weeks[wk], id => itemById.has(id)) } : null;
-    }, [weeks, thisWeek, itemById]);
+    // Newest past week that still has something not made, for each side.
+    const leftover = useMemo(() => Object.fromEntries(['all', ...SIDES].map(sd => {
+        const has = (id) => itemById.has(id) && (sd === 'all' || itemById.get(id).side === sd);
+        const wk = Object.keys(weeks).filter(k => k < thisWeek).sort().reverse().find(k => unfinishedIds(weeks[k], has).length);
+        return [sd, wk ? { wk, ids: unfinishedIds(weeks[wk], has) } : null];
+    })), [weeks, thisWeek, itemById]);
 
     // ── Writes — field-level, so teammates never overwrite each other ──
     const write = useCallback((label, ...pairs) => {
@@ -309,6 +319,10 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     const unpickItem = useCallback((wk, id) => {
         const prev = rawOf(wk, id);
         const it = live.current.itemById.get(id);
+        // Somebody else put it on the list? Ask, so a stray tap while two
+        // people work the list can't take off what they need.
+        const who = pickOf(wk, id)?.by;
+        if (who && who !== staffName && !window.confirm(tx(`${who} put ${it?.en} on the list. Take it off?`, `${who} puso ${it?.es} en la lista. ¿Quitarlo?`))) return;
         // Something already made on it? Keep that record in History.
         if (Object.keys(pickOf(wk, id)?.done || {}).length) { archiveRef.current(wk, id); return; }
         removeMark('unpick', wk, id);
@@ -321,7 +335,7 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
                 duration: 5000,
             });
         }
-    }, [write, removeMark, tx, es]);
+    }, [write, removeMark, tx, es, staffName]);
     const togglePick = useCallback((wk, id) => {
         const p = pickOf(wk, id);
         if (!p) return pickItem(wk, id);
@@ -329,19 +343,25 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
         return unpickItem(wk, id);
     }, [unpickItem, pickItem]);
     const setNeed = useCallback((wk, id, key) => { if (pickOf(wk, id)) writeMark('need', wk, id, ['need', key || null]); }, [writeMark]);
+    // Un-making what SOMEONE ELSE marked made asks first: when two people tap the
+    // same item at once, the second tap would otherwise silently undo the first.
+    const okToUnmake = (p, key) => {
+        const who = p.done[key]?.by;
+        return !who || who === staffName || window.confirm(tx(`${who} marked this made. Mark it NOT made?`, `${who} lo marcó como hecho. ¿Marcarlo como NO hecho?`));
+    };
     const toggleDay = useCallback((wk, id, key) => {
         const p = pickOf(wk, id); if (!p) return;
         // A day already marked MADE: tapping it un-makes it (same as the
         // calendar) instead of silently erasing who made it.
-        if (p.done[key]) { writeMark('undone', wk, id, ['done', key, undefined]); return; }
+        if (p.done[key]) { if (okToUnmake(p, key)) writeMark('undone', wk, id, ['done', key, undefined]); return; }
         if (p.days.includes(key)) writeMark('day-off', wk, id, ['days', key, undefined], ['done', key, undefined]);
         else writeMark('day-on', wk, id, ['days', key, true]);
-    }, [writeMark]);
+    }, [writeMark, staffName, tx]);
     const toggleDone = useCallback((wk, id, key) => {
         const p = pickOf(wk, id); if (!p) return;
-        if (p.done[key]) writeMark('undone', wk, id, ['done', key, undefined]);
+        if (p.done[key]) { if (okToUnmake(p, key)) writeMark('undone', wk, id, ['done', key, undefined]); }
         else writeMark('done', wk, id, ['done', key, { by: staffName || '', atISO: nowISO() }], ['days', key, true]);
-    }, [writeMark, staffName]);
+    }, [writeMark, staffName, tx]);
     const setText = useCallback((wk, id, field, value) => {
         const p = pickOf(wk, id); if (!p) return;
         const v = String(value || '').slice(0, 200);
@@ -349,21 +369,21 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
         writeMark(field, wk, id, [field, v]);
     }, [writeMark]);
     const fillDays = useCallback((rows) => Promise.all(rows.map(r => writeMark('fill-days', r.wk, r.id, ['days', suggestPrepDay(r.pick.need, today), true]))), [writeMark, today]);
-    const addItem = ({ en, es: esName, sec, unit, need }, alsoPickIn) => {
+    const addItem = ({ en, es: esName, sec, side, unit, need }, alsoPickIn) => {
         if ((alsoPickIn || need) && tooOld(weekKey)) return null;
         const alsoPick = alsoPickIn || !!need;   // a need-by day means "we need this" → mark it
         const name = String(en || '').trim();
         if (!name) return null;
-        const dupe = items.find(i => i.en.toLowerCase() === name.toLowerCase());
+        const dupe = items.find(i => foldName(i.en) === foldName(name)) || items.find(i => foldName(i.es) === foldName(name));
         if (dupe) {
-            toast(tx(`"${dupe.en}" is already on the list`, `"${dupe.es}" ya está en la lista`));
+            toast(tx(`"${dupe.en}" is already on the list (${sideLabel(dupe.side)})`, `"${dupe.es}" ya está en la lista (${sideLabel(dupe.side, true)})`));
             if (alsoPick && !picks[dupe.id]) pickItem(weekKey, dupe.id, need ? { need } : {});
             else if (need && picks[dupe.id]) setNeed(weekKey, dupe.id, need);
             return dupe.id;
         }
         const id = newItemId();
-        const order = Math.max(-1, ...items.filter(i => i.sec === sec).map(i => i.order)) + 1;
-        const item = { en: name, es: String(esName || '').trim() || name, sec: sec || 'other', unit: String(unit || '').trim(), order, by: staffName || '', atISO: nowISO() };
+        const order = Math.max(-1, ...items.filter(i => i.sec === placeItem(sec, side).sec).map(i => i.order)) + 1;
+        const item = { en: name, es: String(esName || '').trim() || name, sec: sec || 'other', unit: String(unit || '').trim(), order, by: staffName || '', atISO: nowISO(), ...(side ? { side } : {}) };
         const pairs = [FP('items', id), item];
         if (alsoPick) pairs.push(P(weekKey, id), { by: staffName || '', atISO: nowISO(), need: need || null });
         write('add-item', ...pairs);
@@ -373,9 +393,24 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     const saveItem = (id, patch) => {
         if (!live.current.itemById.has(id)) { toast(tx('That item was just deleted by someone else', 'Alguien acaba de borrar ese artículo')); return; }
         const pairs = [];
+        // Only what was really changed in the box — a teammate may have
+        // edited the rest while it was open.
         for (const k of ['en', 'es', 'unit', 'sec']) if (patch[k] != null) pairs.push(FP('items', id, k), String(patch[k]).trim());
+        if (patch.side !== undefined) pairs.push(FP('items', id, 'side'), patch.side || deleteField());
         if (pairs.length) write('edit-item', ...pairs);
     };
+    // Flip an item between front and back of house. Writes one field; its
+    // section, marks and history stay as they are, so flipping back undoes it.
+    const setSide = useCallback((id, side) => {
+        const it = live.current.itemById.get(id);
+        if (!it || it.side === side) return;
+        const put = (x) => write('side', FP('items', id, 'side'), sideToStore(it.home, x) || deleteField());
+        put(side);
+        toast(tx(`${it.en} is now ${sideLabel(side)}`, `${it.es} ahora es de ${sideLabel(side, true)}`), {
+            actionLabel: tx('Undo', 'Deshacer'), duration: 6000,
+            onAction: () => { if (live.current.itemById.get(id)?.side === side) put(it.side); },
+        });
+    }, [write, tx]);
     const deleteItem = (id) => {
         const pairs = [FP('items', id), deleteField()];
         for (const [wk, m] of Object.entries(live.current.weeks)) if (m[id]) pairs.push(P(wk, id), deleteField());
@@ -388,7 +423,7 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     // exactly what's cleared (a teammate's mark made a second earlier is
     // in the history, never silently lost).
     const histCol = useMemo(() => (loc ? collection(db, `prepHistory_${loc}`) : null), [loc]);
-    const saveToHistory = useCallback(async ({ kind, clear = false, onlyIds = null, onlyMade = false, weekKey: wk }) => {
+    const saveToHistory = useCallback(async ({ kind, clear = false, onlyIds: wanted = null, onlyMade = false, side = 'all', weekKey: wk }) => {
         if (!ref || !histCol) return null;
         const hRef = doc(histCol);
         await settleWrites();
@@ -398,12 +433,16 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
                 if (!s.exists()) return { empty: true };
                 const d = s.data() || {};
                 const { weeks: all, moved } = weeksWithLegacy(d.weeks, d.picks, chiDayKey());
+                // One side only: worked out from the live items, so a mark a
+                // teammate just made on this side is saved too and the other
+                // side's list is never touched.
+                const onlyIds = wanted || idsOnSide(d.items, side);
                 // "Clear made": re-check here — a teammate may have un-made one
                 // or added a day while the question was on screen.
                 const ids = onlyMade ? onlyIds.filter(id => isMade(normalizePick(all[wk]?.[id]))) : onlyIds;
                 const snap = snapshotPicks(all[wk], d.items, ids);
                 if (!snap.count) return { empty: true };
-                t.set(hRef, { ...snap, kind, weekKey: wk, location: loc, savedBy: staffName || '', savedAt: new Date().toISOString(), createdAt: serverTimestamp() });
+                t.set(hRef, { ...snap, kind, side, weekKey: wk, location: loc, savedBy: staffName || '', savedAt: new Date().toISOString(), createdAt: serverTimestamp() });
                 if (clear) {
                     const pairs = [];
                     if (!onlyIds) pairs.push(FP('weeks', wk), deleteField());
@@ -443,12 +482,11 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
             return 0;
         }
     }, [ref, staffName, tx]);
-    const saveAndClear = async ({ ids = null, wk, kind, ask, onlyMade = false, quiet = false }) => {
+    const saveAndClear = async ({ ids = null, wk, kind, ask, onlyMade = false, quiet = false, side = 'all' }) => {
         if (ask && !window.confirm(ask)) return false;
-        const res = await saveToHistory({ kind, clear: true, onlyIds: ids, onlyMade, weekKey: wk });
+        const res = await saveToHistory({ kind, clear: true, onlyIds: ids, onlyMade, side, weekKey: wk });
         if (!res) return false;
         if (res.empty) { toast(tx('Nothing to clear — someone already did, or it changed', 'Nada que limpiar — alguien ya lo hizo, o cambió')); return false; }
-        setArchived(a => (a ? [{ id: res.id, kind, weekKey: wk, ...res.snap }, ...a] : a));
         if (quiet) return true;
         toast(kind === 'made' ? tx(`Cleared ${res.snap.count} made`, `${res.snap.count} quitados`) : tx(`Saved ${res.snap.count} to History and cleared the list`, `${res.snap.count} guardado(s) en el historial y lista limpia`), {
             actionLabel: tx('Undo', 'Deshacer'), onAction: () => restoreSnapshot(res.snap, wk), duration: 8000,
@@ -465,17 +503,24 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     };
     const clearMade = (ids, wk) => ids.length && saveAndClear({ ids, wk, kind: 'made', onlyMade: true,
         ask: tx(`Take the ${ids.length} finished item(s) off To prep? (They go to history.)`, `¿Quitar ${ids.length} terminado(s) de Por hacer? (Van al historial.)`) });
-    const clearList = (wk) => saveAndClear({ wk, kind: 'clear',
-        ask: tx(`Save ${weekName(wk)}'s list (${weekRangeLabel(wk)}, ${perWeek[wk] || 0} items) to History and clear it?`, `¿Guardar la lista de ${weekName(wk)} (${weekRangeLabel(wk, true)}, ${perWeek[wk] || 0}) en el historial y limpiarla?`) });
+    const clearList = (wk, side = 'all') => {
+        const on = allRows.filter(r => r.wk === wk), f = onSide(on, 'foh').length, b = on.length - f;
+        const n = side === 'foh' ? f : side === 'boh' ? b : on.length, other = side === 'foh' ? 'boh' : 'foh';
+        const tail = side !== 'all' ? tx(` ${sideLabel(other)}’s list stays as it is.`, ` La lista de ${sideLabel(other, true)} se queda igual.`)
+            : f && b ? tx(` That’s both sides: ${b} back of house and ${f} front of house.`, ` Son los dos lados: ${b} de cocina y ${f} del frente.`) : '';
+        const whose = side === 'all' ? ['', ''] : [` ${sideLabel(side)}`, ` de ${sideLabel(side, true)}`];
+        return saveAndClear({ wk, kind: 'clear', side,
+            ask: tx(`Save ${weekName(wk)}'s${whose[0]} list (${weekRangeLabel(wk)}, ${n} items) to History and clear it?${tail}`, `¿Guardar la lista${whose[1]} de ${weekName(wk)} (${weekRangeLabel(wk, true)}, ${n}) en el historial y limpiarla?${tail}`) });
+    };
 
     // ── Move a list (or one item) to another week ───────────────────
-    const [moving, setMoving] = useState(null);   // { wk, ids: null | [id] }
+    const [moving, setMoving] = useState(null);   // { wk, ids: null | [id], side }
     const applyChanges = (label, plan) => settleWrites().then(() => watchdogTransaction(runTransaction(db, async (t) => {
         const s = await t.get(ref);
         if (!s.exists()) return null;
         const d = s.data() || {};
         const { weeks: all, moved } = weeksWithLegacy(d.weeks, d.picks, chiDayKey());
-        const changes = plan(all);
+        const changes = plan(all, d.items);
         if (!changes.length) return [];
         const pairs = [], touched = new Set(changes.map(c => `${c.wk}:${c.id}`));
         for (const c of changes) pairs.push(P(c.wk, c.id), c.after == null ? deleteField() : c.after);
@@ -487,13 +532,13 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
         toast(tx('Could not move it — check the connection and try again', 'No se pudo mover — revisa la conexión'), { kind: 'error' });
         return null;
     });
-    const moveList = async (from, to, ids = null) => {
+    const moveList = async (from, to, ids = null, side = 'all') => {
         setMoving(null);
-        const changes = await applyChanges('move', (w) => planMove(w, from, to, today, ids).changes);
+        const changes = await applyChanges('move', (w, its) => planMove(w, from, to, today, ids || idsOnSide(its, side)).changes);
         if (!changes) return;
         const n = changes.length / 2;
         if (!n) { toast(tx('Nothing to move', 'Nada que mover')); return; }
-        if (!ids) setWeekKey(to);   // whole list moved → go with it
+        if (!ids) setWeekKey(to);   // a list moved → go with it
         toast(tx(`Moved ${n} item(s) to ${weekName(to)}`, `${n} movido(s) a ${weekName(to)}`), {
             actionLabel: tx('Undo', 'Deshacer'), duration: 8000,
             onAction: async () => {
@@ -509,6 +554,13 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     const VIEW_KEY = 'ddmau:prepPlanner:view';
     const [view, setView] = useState(() => { try { return localStorage.getItem(VIEW_KEY) === 'plan' ? 'plan' : 'list'; } catch { return 'list'; } });
     useEffect(() => { try { localStorage.setItem(VIEW_KEY, view); } catch { /* ignore */ } }, [view]);
+    // To prep: All / Front / Back. Remembered for this person on this device —
+    // the next person on a shared iPad starts on All, so nobody misses half
+    // the list because of what someone else was looking at.
+    const SIDE_KEY = 'ddmau:prepPlanner:side';
+    const [side, setSideRaw] = useState(() => { try { const m = JSON.parse(localStorage.getItem(SIDE_KEY) || 'null'); return m && m.who === staffName && SIDES.includes(m.side) ? m.side : 'all'; } catch { return 'all'; } });
+    const pickSideView = (x) => { setSideRaw(x); try { localStorage.setItem(SIDE_KEY, JSON.stringify({ who: staffName, side: x })); } catch { /* ignore */ } };
+    const scope = view === 'plan' ? side : 'all';   // what the list actions act on
     const [search, setSearch] = useState('');
     const searchQ = useDeferredValue(search);   // typing stays instant; the list filters right after
     const [folded, setFolded] = useState({});
@@ -520,17 +572,15 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     const groups = useMemo(() => groupBySection(filtered, { showEmpty: !searchQ.trim() }), [filtered, searchQ]);
 
     // Made-and-cleared items from History, so past weeks on the calendar
-    // still show what got made (scroll back = history). Loaded once per
-    // store when To prep opens; Clear made adds to it locally.
+    // still show what got made (scroll back = history). Live while To prep is
+    // open: when a teammate clears made items, they stay on this calendar too.
     const [archived, setArchived] = useState(null);
+    const wantArchived = view === 'plan' || printOpen;
     useEffect(() => {
-        if (!(view === 'plan' || printOpen) || !histCol || archived !== null) return;
-        let alive = true;
-        getDocs(query(histCol, orderBy('savedAt', 'desc'), limit(60)))
-            .then(snap => { if (alive) setArchived(snap.docs.map(d => ({ id: d.id, ...d.data() }))); })
-            .catch(e => { console.warn('[prepPlan] made-history load failed:', e?.message); if (alive) setArchived([]); });
-        return () => { alive = false; };
-    }, [view, printOpen, histCol, archived]);
+        if (!wantArchived || !histCol) return undefined;
+        return resilientSnapshot('prepHistory', (onHealthy, onError) => onSnapshot(query(histCol, orderBy('savedAt', 'desc'), limit(60)),
+            (snap) => { onHealthy(); setArchived(snap.docs.map(d => ({ id: d.id, ...d.data() }))); }, onError));
+    }, [wantArchived, histCol]);
     const archivedRows = useMemo(() => archivedMadeRows(archived || [], allRows), [archived, allRows]);
 
     // ── Print ───────────────────────────────────────────────────────
@@ -544,18 +594,23 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
     };
     const printArgs = { es, storeLabel, staffName, today };
     const printWeekLabel = weekRangeLabel(weekKey, es);
-    const printFull = () => doPrint(buildFullListHtml({ items, picks, ...printArgs, weekLabel: printWeekLabel }), 'DD Mau Prep List');
-    const printPicked = () => {
-        if (!pickedRows.length) { toast(tx('Nothing picked to prep yet.', 'No hay nada marcado.')); return; }
-        doPrint(buildPickedHtml({ rows: pickedRows, ...printArgs, weekLabel: printWeekLabel }), 'DD Mau To Prep');
+    const sheetName = (n, sd) => n + (sd === 'all' ? '' : sd === 'foh' ? ' - Front of House' : ' - Back of House');
+    const printFull = (sd) => doPrint(buildFullListHtml({ items, picks, ...printArgs, side: sd, weekLabel: printWeekLabel }), sheetName('DD Mau Prep List', sd));
+    const printPicked = (sd) => {
+        if (!onSide(pickedRows, sd).length) { toast(tx('Nothing picked to prep yet.', 'No hay nada marcado.')); return; }
+        doPrint(buildPickedHtml({ rows: pickedRows, ...printArgs, side: sd, weekLabel: printWeekLabel }), sheetName('DD Mau To Prep', sd));
     };
-    const printWeek = () => doPrint(buildCalendarHtml({ rows: [...allRows, ...archivedRows], weekKeys: calendarDays(pickedRows, weekKeys), ...printArgs, portraitGrid: !!window?.Capacitor?.isNativePlatform?.() }), 'DD Mau Prep Week');
+    const printWeek = (sd) => doPrint(buildCalendarHtml({ rows: [...allRows, ...archivedRows], weekKeys: calendarDays(onSide(pickedRows, sd), weekKeys), ...printArgs, side: sd, portraitGrid: !!window?.Capacitor?.isNativePlatform?.() }), sheetName('DD Mau Prep Week', sd));
 
     const moveOne = useCallback((wk, id) => setMoving({ wk, ids: [id] }), []);
 
     if (!loc) return <div className="text-sm text-dd-text-2 p-4">{tx('Pick a store first.', 'Elige una tienda primero.')}</div>;
 
     const nPicked = pickedRows.length;
+    const nSide = { all: nPicked, foh: onSide(pickedRows, 'foh').length, boh: onSide(pickedRows, 'boh').length };
+    const nScope = nSide[scope];
+    const addSec = view === 'plan' && side !== 'all' ? (side === 'foh' ? 'foh' : 'other') : defaultSec;
+    const left = leftover[scope];
 
     return (
         <div className="pb-2">
@@ -573,26 +628,32 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
 
             <WeekBar {...{ es, tx, today, thisWeek, weekKey, setWeekKey, weekName, perWeek }} />
 
-            {/* Whole-list actions — same four on both views */}
+            {view === 'plan' && (
+                <SideSwitch {...{ es, side, counts: nSide, onPick: pickSideView }} className="mt-2" label={tx('Show', 'Mostrar')} />
+            )}
+
+            {/* Whole-list actions — same four on both views. On To prep they act on the side being shown. */}
             <div className="grid grid-cols-4 gap-1.5 my-2 sm:flex">
-                <ListAction icon="💾" label={tx('Clear & save', 'Guardar y limpiar')} disabled={!nPicked} onClick={() => clearList(weekKey)} />
-                <ListAction icon="⇄" label={tx('Move week', 'Cambiar semana')} disabled={!nPicked} onClick={() => setMoving({ wk: weekKey, ids: null })} />
+                <ListAction icon="💾" label={tx('Clear & save', 'Guardar y limpiar') + (scope === 'all' ? '' : ` · ${sideShort(scope, es)}`)} disabled={!nScope} onClick={() => clearList(weekKey, scope)} />
+                <ListAction icon="⇄" label={tx('Move week', 'Cambiar semana') + (scope === 'all' ? '' : ` · ${sideShort(scope, es)}`)} disabled={!nScope} onClick={() => setMoving({ wk: weekKey, ids: null, side: scope })} />
                 <ListAction icon="🕘" label={tx('History', 'Historial')} onClick={() => setHistoryOpen(true)} />
                 <ListAction icon="🖨" label={tx('Print', 'Imprimir')} onClick={() => setPrintOpen(true)} />
             </div>
 
+            {/* Everyone works this one list at the same time — say so, and who touched it last. */}
+            <div className="text-[11px] font-semibold text-dd-text-2 mb-2 min-h-[1rem]">{tx('One list for everyone — changes show right away.', 'Una lista para todos — los cambios se ven al momento.')}{last && ` ${tx('Last change', 'Último cambio')}: ${stampLine(last.by, last.atISO)}`}</div>
             {loaded && weekKey < thisWeek && (
                 <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 flex items-center gap-2 text-[12.5px] font-bold text-amber-900">
                     <span className="flex-1">{tx('You’re looking at a past week.', 'Estás viendo una semana pasada.')}</span>
                     <button type="button" onClick={() => setWeekKey(thisWeek)} className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-400 text-amber-950">{tx('Go to this week', 'Ir a esta semana')}</button>
                 </div>
             )}
-            {loaded && weekKey === thisWeek && leftover && (
+            {loaded && weekKey === thisWeek && left && (
                 <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-950">
-                    <div className="font-bold">{tx(`${leftover.ids.length} item(s) not made from the week of ${monthDay(leftover.wk)}`, `${leftover.ids.length} sin hacer de la semana del ${monthDay(leftover.wk)}`)}</div>
+                    <div className="font-bold">{tx(`${left.ids.length}${scope === 'all' ? '' : ` ${sideLabel(scope)}`} item(s) not made from the week of ${monthDay(left.wk)}`, `${left.ids.length}${scope === 'all' ? '' : ` de ${sideLabel(scope, true)}`} sin hacer de la semana del ${monthDay(left.wk)}`)}</div>
                     <div className="flex flex-wrap gap-1.5 mt-1.5">
-                        <button type="button" onClick={() => moveList(leftover.wk, thisWeek)} className="px-3 py-1.5 rounded-lg bg-amber-400 font-black">{tx('Add to this week', 'Pasar a esta semana')}</button>
-                        <button type="button" onClick={() => clearList(leftover.wk)} className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 font-bold">{tx('Not needed — save to History', 'No hace falta — guardar en historial')}</button>
+                        <button type="button" onClick={() => moveList(left.wk, thisWeek, null, scope)} className="px-3 py-1.5 rounded-lg bg-amber-400 font-black">{tx('Add to this week', 'Pasar a esta semana')}</button>
+                        <button type="button" onClick={() => clearList(left.wk, scope)} className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 font-bold">{tx('Not needed — save to History', 'No hace falta — guardar en historial')}</button>
                     </div>
                 </div>
             )}
@@ -601,29 +662,23 @@ function PrepPlannerStore({ language, staffName, storeLocation, staffList }) {
                 <div className="rounded-xl border border-dd-line bg-white p-6 text-center text-sm text-dd-text-2">{tx('Loading the prep list…', 'Cargando la lista…')}</div>
             ) : view === 'list' ? (
                 <ListView {...{ es, tx, groups, picks, today, weekKey, thisWeek, weekName, folded, setFolded, search, setSearch, editMode, setEditMode, canEdit,
-                    togglePick, setNeed, setEditing, setAdding, nPicked, defaultSec, goPlan: () => setView('plan') }} />
+                    togglePick, setNeed, setSide, setEditing, setAdding, nPicked, defaultSec, goPlan: () => setView('plan') }} />
             ) : (
-                <PlanView {...{ es, tx, rows: pickedRows, allRows, today, thisWeek, weekKey, setWeekKey, weekKeys, weekName, toggleDay, toggleDone, setNeed, setText,
-                    unpickItem, fillDays, setAdding, defaultSec, goList: () => setView('list'), clearMade, archivedRows, onMove: moveOne }} />
+                <PlanView {...{ es, tx, rows: pickedRows, allRows, side, setSideView: pickSideView, setSide, nSide, today, thisWeek, weekKey, setWeekKey, weekKeys, weekName, toggleDay, toggleDone, setNeed, setText,
+                    unpickItem, fillDays, setAdding, defaultSec: addSec, goList: () => setView('list'), clearMade, archivedRows, onMove: moveOne }} />
             )}
 
             {historyOpen && (
                 <HistoryModal {...{ es, tx, histCol, weekKey, weekName, onClose: () => setHistoryOpen(false),
                     onRestore: (e) => restoreSnapshot(retargetSnapshot({ picks: e.picks || {}, items: e.items || {} }, e.weekKey, weekKey, today, { by: staffName || '', atISO: nowISO() }), weekKey),
-                    onPrint: (rows, when, wk) => doPrint(buildPickedHtml({ rows, ...printArgs, title: when, weekLabel: wk ? weekRangeLabel(wk, es) : '' }), 'DD Mau Prep History') }} />
+                    onPrint: (rows, when, wk) => doPrint(buildPickedHtml({ rows, ...printArgs, title: when, side: 'all', weekLabel: wk ? weekRangeLabel(wk, es) : '' }), 'DD Mau Prep History') }} />
             )}
             {printOpen && (
-                <Sheet title={`🖨 ${tx('Print', 'Imprimir')} · ${weekName(weekKey)} (${weekRangeLabel(weekKey, es)})`} onClose={() => setPrintOpen(false)} tx={tx}>
-                    <div className="space-y-2">
-                        <SheetChoice onClick={printFull} title={`📋 ${tx('Whole prep list', 'Toda la lista')}`} sub={tx('Every item, with the marked ones shaded', 'Todo, con lo marcado sombreado')} />
-                        <SheetChoice onClick={printPicked} disabled={!nPicked} title={`✅ ${tx('To-prep list', 'Lista por hacer')} (${nPicked})`} sub={tx('Only what’s marked for this list', 'Solo lo marcado en esta lista')} />
-                        <SheetChoice onClick={printWeek} title={`📅 ${tx('Week calendar', 'Calendario')}`} sub={tx('What gets prepped each day', 'Qué se prepara cada día')} />
-                    </div>
-                </Sheet>
+                <PrintSheet {...{ es, tx, nSide, title: `🖨 ${tx('Print', 'Imprimir')} · ${weekName(weekKey)} (${weekRangeLabel(weekKey, es)})`, onClose: () => setPrintOpen(false), printFull, printPicked, printWeek }} />
             )}
             {moving && (
-                <MoveSheet {...{ es, tx, moving, thisWeek, weekName, perWeek, rows: allRows.filter(r => r.wk === moving.wk && (!moving.ids || moving.ids.includes(r.id))), today }}
-                    onClose={() => setMoving(null)} onPick={(to) => moveList(moving.wk, to, moving.ids)} />
+                <MoveSheet {...{ es, tx, moving, thisWeek, weekName, perWeek, rows: allRows.filter(r => r.wk === moving.wk && (!moving.ids || moving.ids.includes(r.id)) && (moving.ids || moving.side === 'all' || r.item.side === moving.side)), today }}
+                    onClose={() => setMoving(null)} onPick={(to) => moveList(moving.wk, to, moving.ids, moving.side)} />
             )}
             {adding && (
                 <AddItemModal es={es} tx={tx} today={today} weekKey={weekKey} weekName={weekName} initial={adding} onClose={() => setAdding(null)}
@@ -653,6 +708,48 @@ function ListAction({ icon, label, onClick, disabled }) {
             className="min-h-[48px] sm:min-h-0 rounded-xl border border-dd-line bg-white px-1 py-1.5 sm:px-3 sm:py-2 text-dd-text font-bold leading-tight active:scale-95 disabled:opacity-40 flex flex-col sm:flex-row items-center justify-center sm:gap-1.5">
             <span className="text-[15px] leading-none mb-0.5 sm:mb-0" aria-hidden="true">{icon}</span><span className="text-[11px] sm:text-[12.5px]">{label}</span>
         </button>
+    );
+}
+
+// All / Front of House / Back of House.
+function SideSwitch({ es, side, counts, onPick, label, className = '' }) {
+    return (
+        <div role="radiogroup" aria-label={label} className={`flex rounded-xl border border-dd-line overflow-hidden text-[13px] font-bold sm:max-w-md ${className}`}>
+            {['all', 'foh', 'boh'].map((k, i) => {
+                const on = side === k;
+                return (
+                    <button key={k} type="button" role="radio" aria-checked={on} onClick={() => onPick(k)}
+                        className={`${k === 'all' ? 'flex-[0.6]' : 'flex-1'} min-h-[42px] px-1 leading-tight ${i ? 'border-l border-dd-line' : ''} ${on ? 'bg-dd-green text-white' : 'bg-white text-dd-text'}`}>
+                        {sideLabel(k, es)} {counts && <span className={`tabular-nums ${on ? 'opacity-85' : 'text-dd-text-2'}`}>{counts[k]}</span>}
+                    </button>
+                );
+            })}
+        </div>
+    );
+}
+
+// One tap flips an item between front and back of house.
+function SideFlip({ es, tx, item, onFlip, className = '' }) {
+    const to = item.side === 'foh' ? 'boh' : 'foh', name = es ? item.es : item.en;
+    return (
+        <button type="button" onClick={() => onFlip(item.id, to)} aria-label={tx(`${name} is ${sideLabel(item.side)} — switch to ${sideLabel(to)}`, `${name} es de ${sideLabel(item.side, true)} — cambiar a ${sideLabel(to, true)}`)}
+            className={`rounded-full border font-black whitespace-nowrap ${item.side === 'foh' ? 'bg-blue-50 text-blue-800 border-blue-300' : 'bg-orange-50 text-orange-900 border-orange-300'} ${className}`}>
+            {sideShort(item.side, es)} <span aria-hidden="true">⇄</span>
+        </button>
+    );
+}
+
+function PrintSheet({ es, tx, title, nSide, onClose, printFull, printPicked, printWeek }) {
+    const [sd, setSd] = useState('all');   // always starts on All
+    return (
+        <Sheet title={title} onClose={onClose} tx={tx}>
+            <SideSwitch {...{ es, side: sd, onPick: setSd }} className="mb-3" label={tx('Who is it for?', '¿Para quién?')} />
+            <div className="space-y-2">
+                <SheetChoice onClick={() => printFull(sd)} title={`📋 ${tx('Whole prep list', 'Toda la lista')}`} sub={tx('Every item, with the marked ones shaded', 'Todo, con lo marcado sombreado')} />
+                <SheetChoice onClick={() => printPicked(sd)} disabled={!nSide[sd]} title={`✅ ${tx('To-prep list', 'Lista por hacer')} (${nSide[sd]})`} sub={tx('Only what’s marked for this list', 'Solo lo marcado en esta lista')} />
+                <SheetChoice onClick={() => printWeek(sd)} title={`📅 ${tx('Week calendar', 'Calendario')}`} sub={tx('What gets prepped each day', 'Qué se prepara cada día')} />
+            </div>
+        </Sheet>
     );
 }
 
@@ -698,7 +795,7 @@ function WeekBar({ es, tx, today, thisWeek, weekKey, setWeekKey, weekName, perWe
 
 // ── All prep — the walk-the-store list ───────────────────────────────
 function ListView({ es, tx, groups, picks, today, weekKey, thisWeek, weekName, folded, setFolded, search, setSearch, editMode, setEditMode, canEdit,
-    togglePick, setNeed, setEditing, setAdding, nPicked, defaultSec, goPlan }) {
+    togglePick, setNeed, setSide, setEditing, setAdding, nPicked, defaultSec, goPlan }) {
     const searching = !!search.trim();
     const jump = (key) => {
         setFolded(f => ({ ...f, [key]: false }));
@@ -716,7 +813,7 @@ function ListView({ es, tx, groups, picks, today, weekKey, thisWeek, weekName, f
     return (
         <div className="space-y-2">
             <div className="flex items-center gap-2 flex-wrap text-[11px] text-dd-text-2 font-semibold">
-                <span className="flex-1 min-w-[180px]">{tx('Tap anything getting low to put it on this list.', 'Toca lo que se está acabando para ponerlo en esta lista.')}</span>
+                <span className="flex-1 min-w-[180px]">{editMode ? tx('Tap FOH / BOH to switch who preps it. Tap ✎ to rename or delete.', 'Toca Frente / Cocina para cambiar quién lo prepara. Toca ✎ para editar.') : tx('Tap anything getting low to put it on this list.', 'Toca lo que se está acabando para ponerlo en esta lista.')}</span>
                 {canEdit && (
                     <button type="button" onClick={() => setEditMode(m => !m)}
                         className={`text-[12px] font-bold px-3 py-1.5 rounded-lg border ${editMode ? 'bg-dd-green text-white border-dd-green' : 'bg-white border-dd-line text-dd-text'}`}>
@@ -754,7 +851,7 @@ function ListView({ es, tx, groups, picks, today, weekKey, thisWeek, weekName, f
                         <button type="button" onClick={() => setFolded(f => ({ ...f, [key]: !f[key] }))}
                             className="w-full flex items-center gap-2 px-3 py-2 bg-dd-bg/50 border-b border-dd-line text-left">
                             <span className="text-base">{g.section.icon}</span>
-                            <span className="font-black text-[14px] text-dd-text flex-1">{es ? g.section.es : g.section.en}</span>
+                            <span className="font-black text-[14px] text-dd-text flex-1">{es ? g.section.es : g.section.en}{key !== 'foh' && sideOfSection(key) === 'foh' && <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-800 align-middle">{sideLabel('foh', es)}</span>}</span>
                             {n > 0 && <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-200 text-amber-900">{n} {tx('to prep', 'por hacer')}</span>}
                             <span className="text-[11px] font-bold text-dd-text-2 tabular-nums">{g.items.length}</span>
                             <span className="text-dd-text-2 text-xs">{isFolded ? '▸' : '▾'}</span>
@@ -767,7 +864,7 @@ function ListView({ es, tx, groups, picks, today, weekKey, thisWeek, weekName, f
                                         : tx('Nothing here yet.', 'Nada aquí todavía.')}</div>
                                 )}
                                 {g.items.map(it => (
-                                    <PrepRow key={it.id} {...{ es, tx, it, pick: picks[it.id], wk: weekKey, today, editMode, togglePick, setNeed, setEditing }} />
+                                    <PrepRow key={it.id} {...{ es, tx, it, pick: picks[it.id], wk: weekKey, today, editMode, togglePick, setNeed, setSide, setEditing }} />
                                 ))}
                                 <button type="button" onClick={() => setAdding({ sec: key, en: '', alsoPick: false })}
                                     className="w-full text-left px-3 py-2 text-[12px] font-bold text-dd-green hover:bg-dd-bg/50">
@@ -815,7 +912,7 @@ function ListView({ es, tx, groups, picks, today, weekKey, thisWeek, weekName, f
 // so walking the list and tapping never shifts the next row under a finger,
 // even when a teammate marks something above you. memo: a tap on one row
 // (or a teammate's edit) redraws only that row.
-const PrepRow = memo(function PrepRow({ es, tx, it, pick, wk, today, editMode, togglePick, setNeed, setEditing }) {
+const PrepRow = memo(function PrepRow({ es, tx, it, pick, wk, today, editMode, togglePick, setNeed, setSide, setEditing }) {
     const on = !!pick;
     const made = isMade(pick);
     const lastMade = made ? pick.done[pick.days[pick.days.length - 1]] : null;
@@ -833,14 +930,14 @@ const PrepRow = memo(function PrepRow({ es, tx, it, pick, wk, today, editMode, t
                 className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2 text-left active:bg-amber-100">
                 <span className={`w-6 h-6 rounded-md border-2 flex items-center justify-center text-sm font-black shrink-0 ${made ? 'bg-green-600 border-green-700 text-white' : on ? 'bg-amber-400 border-amber-500 text-amber-950' : 'border-gray-300 text-transparent'}`}>✓</span>
                 <span className="flex-1 min-w-0">
-                    <span className={`block text-[14px] leading-tight break-words ${made ? 'font-black text-green-900' : on ? 'font-black text-amber-950' : 'font-semibold text-dd-text'}`}>{name}</span>
+                    <span className={`block text-[14px] leading-tight break-words ${made ? 'font-black text-green-900' : on ? 'font-black text-amber-950' : 'font-semibold text-dd-text'}`}>{name}{it.side !== sideOfSection(it.sec) && <span className="ml-1.5 text-[10px] font-bold text-dd-text-2">({sideLabel(it.side, es)})</span>}</span>
                     <span className={`block text-[11px] leading-tight mt-0.5 truncate ${made ? 'text-green-800' : on ? 'text-amber-800' : 'text-dd-text-2'}`}>
                         {made ? `${tx('Made', 'Hecho')} ✓ ${stampLine(lastMade.by, lastMade.atISO)}` : on ? `✓ ${stampLine(pick.by, pick.atISO)}${unit ? ` · ${unit}` : ''}` : (unit || '\u00a0')}
                     </span>
                 </span>
             </button>
             <div className="w-[92px] shrink-0 flex items-center pr-2">
-                {on && !made && (
+                {editMode ? <SideFlip {...{ es, tx, item: it, onFlip: setSide }} className="w-full text-[12px] py-1.5" /> : on && !made && (
                     <select value={pick.need || ''} onChange={e => setNeed(wk, it.id, e.target.value || null)}
                         aria-label={`${tx('Need by', 'Para')} — ${name}`}
                         className={`w-full text-[12px] font-bold rounded-lg border px-1 py-1 ${pick.need ? 'border-amber-500 bg-amber-400 text-amber-950' : 'border-amber-200 bg-white text-amber-900'}`}>
@@ -865,7 +962,11 @@ const STATUS_UI = {
     done: { en: 'Made ✓', es: 'Hecho ✓', cls: 'bg-green-100 text-green-800' },
 };
 
-function PlanView({ es, tx, rows, allRows, today, thisWeek, weekKey, setWeekKey, weekKeys, weekName, toggleDay, toggleDone, setNeed, setText, unpickItem, fillDays, setAdding, defaultSec, goList, clearMade, archivedRows, onMove }) {
+function PlanView({ es, tx, rows: everyRow, allRows: everyAll, side, setSideView, setSide, nSide, today, thisWeek, weekKey, setWeekKey, weekKeys, weekName, toggleDay, toggleDone, setNeed, setText, unpickItem, fillDays, setAdding, defaultSec, goList, clearMade, archivedRows: everyArch, onMove }) {
+    // Everything below — cards, counts, buttons, calendar — is the side picked up top.
+    const rows = useMemo(() => onSide(everyRow, side), [everyRow, side]);
+    const allRows = useMemo(() => onSide(everyAll, side), [everyAll, side]);
+    const archivedRows = useMemo(() => onSide(everyArch, side), [everyArch, side]);
     const sorted = useMemo(() => stableSortPicked(rows), [rows]);
     const attention = useMemo(() => {
         const c = { none: 0, late: 0, overdue: 0 };
@@ -925,21 +1026,35 @@ function PlanView({ es, tx, rows, allRows, today, thisWeek, weekKey, setWeekKey,
 
             {sorted.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-dd-line bg-white p-6 text-center">
-                    <div className="text-sm text-dd-text-2 mb-3">{tx(`Nothing on ${weekName(weekKey).toLowerCase()}’s list yet. Open All prep and tap what’s getting low.`, `Nada en la lista de ${weekName(weekKey).toLowerCase()}. Abre Todo y toca lo que se acaba.`)}</div>
+                    {side !== 'all' && everyRow.length > 0 ? <>
+                        <div className="text-sm text-dd-text-2 mb-3">{tx(`Nothing for ${sideLabel(side)} on this list. The other side has ${everyRow.length}.`, `Nada de ${sideLabel(side, true)} en esta lista. El otro lado tiene ${everyRow.length}.`)}</div>
+                        <button type="button" onClick={() => setSideView('all')} className="text-sm font-bold px-4 py-2 rounded-lg bg-white border border-dd-line mr-2">{tx('Show All', 'Mostrar todo')}</button>
+                    </> : <div className="text-sm text-dd-text-2 mb-3">{tx(`Nothing on ${weekName(weekKey).toLowerCase()}’s list yet. Open All prep and tap what’s getting low.`, `Nada en la lista de ${weekName(weekKey).toLowerCase()}. Abre Todo y toca lo que se acaba.`)}</div>}
                     <button type="button" onClick={goList} className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white">📋 {tx('Go to All prep', 'Ir a Todo')}</button>
                 </div>
             ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-                    {sorted.map(r => (
-                        <PlanLine key={`${r.wk}:${r.id}`} {...{ es, tx, id: r.id, wk: r.wk, item: r.item, pick: r.pick, today, weekKeys, toggleDay, setNeed, setText, unpickItem, onMove }} />
-                    ))}
-                </div>
+                // On All: the kitchen's cards, then front of house's. Both
+                // headings always show, so a teammate's first mark on one side
+                // doesn't push the cards down under your finger.
+                (side === 'all' ? SIDES : [side]).map(sd => {
+                    const part = onSide(sorted, sd);
+                    return (
+                        <div key={sd} className="space-y-2">
+                            {side === 'all' && <h3 className="font-black text-[14px] text-dd-text pt-1">{sideLabel(sd, es)} <span className="font-bold text-dd-text-2 tabular-nums">{part.length || tx('— nothing yet', '— nada aún')}</span></h3>}
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+                                {part.map(r => (
+                                    <PlanLine key={`${r.wk}:${r.id}`} {...{ es, tx, id: r.id, wk: r.wk, item: r.item, pick: r.pick, today, weekKeys, toggleDay, setNeed, setText, setSide, unpickItem, onMove }} />
+                                ))}
+                            </div>
+                        </div>
+                    );
+                })
             )}
 
             {/* Week calendar */}
             <div className="pt-1" ref={calRef}>
                 <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                    <h3 className="font-black text-[15px] text-dd-text">📅 {tx('Week calendar', 'Calendario')} <span className="text-[12px] font-bold text-dd-text-2">{weekRangeLabel(weekKey, es)}</span></h3>
+                    <h3 className="font-black text-[15px] text-dd-text">📅 {tx('Week calendar', 'Calendario')} <span className="text-[12px] font-bold text-dd-text-2">{weekRangeLabel(weekKey, es)}{side !== 'all' && ` · ${sideLabel(side, es)}`}</span></h3>
                     <span className="text-[11px] text-dd-text-2 font-semibold">{tx('Tap an item when it’s made.', 'Toca cuando esté hecho.')}</span>
                 </div>
                 <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 ${calKeys.length > 6 ? 'xl:grid-cols-7' : 'xl:grid-cols-6'} gap-2`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
@@ -964,6 +1079,7 @@ function PlanView({ es, tx, rows, allRows, today, thisWeek, weekKey, setWeekKey,
                                                 className={`w-full text-left rounded-lg px-2 py-1.5 border text-[12px] leading-tight ${d ? 'bg-green-50 border-green-300 text-green-900' : 'bg-white border-dd-line text-dd-text'}`}>
                                                 <span className={`font-bold ${d ? 'line-through' : ''}`}>{d ? '✓ ' : '☐ '}{es ? r.item.es : r.item.en}</span>
                                                 {r.pick.qty && <span className="text-dd-text-2"> · {r.pick.qty}</span>}
+                                                {side === 'all' && r.item.side === 'foh' && <span className="ml-1 text-[9.5px] font-black text-blue-800">{sideShort('foh', es)}</span>}
                                                 {r.wk !== weekKey && <span className="block text-[10.5px] font-semibold text-dd-text-2">{tx('from', 'de')} {weekName(r.wk).toLowerCase()}{tx('’s list', '')}</span>}
                                                 {d && <span className="block text-[10px] text-green-800">{stampLine(d.by, d.atISO)}</span>}
                                             </button>
@@ -976,6 +1092,7 @@ function PlanView({ es, tx, rows, allRows, today, thisWeek, weekKey, setWeekKey,
                                                 className="w-full rounded-lg px-2 py-1.5 border text-[12px] leading-tight bg-green-50/60 border-green-200 text-green-900/80">
                                                 <span className="font-bold line-through">✓ {es ? r.item.es : r.item.en}</span>
                                                 {r.pick.qty && <span className="text-dd-text-2"> · {r.pick.qty}</span>}
+                                                {side === 'all' && r.item.side === 'foh' && <span className="ml-1 text-[9.5px] font-black text-blue-800">{sideShort('foh', es)}</span>}
                                                 {d && <span className="block text-[10px] text-green-800">{stampLine(d.by, d.atISO)}</span>}
                                             </div>
                                         );
@@ -993,7 +1110,7 @@ function PlanView({ es, tx, rows, allRows, today, thisWeek, weekKey, setWeekKey,
     );
 }
 
-const PlanLine = memo(function PlanLine({ es, tx, id, wk, item, pick, today, weekKeys, toggleDay, setNeed, setText, unpickItem, onMove }) {
+const PlanLine = memo(function PlanLine({ es, tx, id, wk, item, pick, today, weekKeys, toggleDay, setNeed, setText, setSide, unpickItem, onMove }) {
     const st = pickStatus(pick, today);
     const ui = STATUS_UI[st];
     // Saturday before + Mon–Sat: Monday's food is usually made that Saturday.
@@ -1061,9 +1178,10 @@ const PlanLine = memo(function PlanLine({ es, tx, id, wk, item, pick, today, wee
                 <BlurInput value={pick.note} onCommit={v => setText(wk, id, 'note', v)} placeholder={tx('Note (optional)', 'Nota (opcional)')} autoFocus={noteOpen && !pick.note}
                     className="mt-2 w-full text-base sm:text-[13px] rounded-lg border border-dd-line px-2 py-1" label={`${tx('Note', 'Nota')} — ${es ? item.es : item.en}`} />
             ) : null}
-            <div className="flex gap-4 mt-1">
+            <div className="flex items-center gap-4 mt-1">
                 {!pick.note && !noteOpen && <button type="button" onClick={() => setNoteOpen(true)} className="text-[12px] font-bold text-dd-green py-1.5">＋ {tx('Note', 'Nota')}</button>}
-                {st !== 'done' && <button type="button" onClick={() => onMove(wk, id)} className="text-[12px] font-bold text-dd-green py-1.5">⇄ {tx('Move to another week', 'Mover a otra semana')}</button>}
+                {st !== 'done' && <button type="button" onClick={() => onMove(wk, id)} className="text-[12px] font-bold text-dd-green py-1.5">🗓 {tx('Move to another week', 'Mover a otra semana')}</button>}
+                <SideFlip {...{ es, tx, item, onFlip: setSide }} className="ml-auto text-[11px] px-2.5 py-1.5" />
             </div>
         </div>
     );
@@ -1093,7 +1211,7 @@ function BlurInput({ value, onCommit, placeholder, className, label, autoFocus =
 function MoveSheet({ es, tx, moving, rows, thisWeek, weekName, perWeek, today, onClose, onPick }) {
     const movable = rows.filter(r => pickStatus(r.pick, today) !== 'done');
     const targets = Array.from({ length: 6 }, (_, i) => addDays(thisWeek, i * 7)).filter(k => k !== moving.wk);
-    const what = moving.ids ? (rows[0] ? (es ? rows[0].item.es : rows[0].item.en) : '') : tx(`${movable.length} item(s) from ${weekName(moving.wk).toLowerCase()}`, `${movable.length} de ${weekName(moving.wk).toLowerCase()}`);
+    const what = moving.ids ? (rows[0] ? (es ? rows[0].item.es : rows[0].item.en) : '') : tx(`${movable.length}${moving.side === 'all' ? '' : ` ${sideLabel(moving.side)}`} item(s) from ${weekName(moving.wk).toLowerCase()}`, `${movable.length}${moving.side === 'all' ? '' : ` de ${sideLabel(moving.side, true)}`} de ${weekName(moving.wk).toLowerCase()}`);
     return (
         <Sheet title={`⇄ ${tx('Move', 'Mover')} ${what}`} onClose={onClose} tx={tx}>
             <div className="text-[13px] text-dd-text-2 mb-3">{moving.wk < thisWeek
@@ -1131,7 +1249,7 @@ function HistoryModal({ es, tx, histCol, weekKey, weekName, onClose, onRestore, 
     }, [histCol]);
     const rowsOf = (e) => Object.entries(e.picks || {}).map(([id, p]) => {
         const it = e.items?.[id] || { en: id, es: id, sec: 'other', unit: '' };
-        return { id, item: { id, ...it, order: 0 }, pick: normalizePick(p) };
+        return { id, item: { id, ...it, ...placeItem(it.sec, it.side), order: 0 }, pick: normalizePick(p) };
     }).filter(r => r.pick).sort((a, b) => a.item.en.localeCompare(b.item.en));
     const whenLabel = (iso) => { try { return new Date(iso).toLocaleString(es ? 'es-US' : 'en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch { return iso; } };
     const putBack = async (e) => {
@@ -1162,7 +1280,7 @@ function HistoryModal({ es, tx, histCol, weekKey, weekName, onClose, onRestore, 
                                 <button type="button" onClick={() => setOpen(isOpen ? null : e.id)} className="w-full text-left px-3 py-2 flex items-center gap-2">
                                     <div className="flex-1 min-w-0">
                                         <div className="text-[13px] font-black text-dd-text">{whenLabel(e.savedAt)}</div>
-                                        <div className="text-[11px] text-dd-text-2">{e.savedBy || '—'} · {e.count || 0} {tx('items', 'artículos')}{e.weekKey ? ` · ${tx('week of', 'semana del')} ${monthDay(e.weekKey)}` : ''}</div>
+                                        <div className="text-[11px] text-dd-text-2">{e.savedBy || '—'} · {e.count || 0} {tx('items', 'artículos')}{e.weekKey ? ` · ${tx('week of', 'semana del')} ${monthDay(e.weekKey)}` : ''}{SIDES.includes(e.side) ? ` · ${sideLabel(e.side, es)}` : ''}</div>
                                     </div>
                                     <span className={`shrink-0 text-[10.5px] font-bold px-2 py-0.5 rounded-full ${k.cls}`}>{es ? k.es : k.en}</span>
                                     <span className="text-dd-text-2 text-xs">{isOpen ? '▾' : '▸'}</span>
@@ -1230,7 +1348,8 @@ function SheetChoice({ title, sub, onClick, disabled }) {
     );
 }
 
-function ItemFields({ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, setSec }) {
+function ItemFields({ es, tx, en, setEn, esName, setEsName, unit, setUnit, where, setWhere }) {
+    const at = placeItem(where.home, where.side);
     const field = 'w-full text-base px-3 py-2 rounded-lg border border-dd-line';
     return (
         <div className="space-y-2">
@@ -1240,12 +1359,19 @@ function ItemFields({ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, 
                 <input value={esName} onChange={e => setEsName(e.target.value)} className={field} /></label>
             <div className="flex gap-2">
                 <label className="block flex-1"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Where it goes', 'Dónde va')}</span>
-                    <select value={sec} onChange={e => setSec(e.target.value)} className={field}>
+                    <select value={at.sec} onChange={e => setWhere({ home: e.target.value, side: null })} className={field}>
                         {PREP_SECTIONS.map(s => <option key={s.key} value={s.key}>{s.icon} {es ? s.es : s.en}</option>)}
                     </select></label>
                 <label className="block w-28"><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Unit', 'Unidad')}</span>
                     <input value={unit} onChange={e => setUnit(e.target.value)} placeholder={tx('pans', 'bandejas')} className={field} /></label>
             </div>
+            <div><span className="block text-xs font-bold text-dd-text-2 mb-0.5">{tx('Who preps it', 'Quién lo prepara')}</span>
+                <div role="radiogroup" aria-label={tx('Who preps it', 'Quién lo prepara')} className="flex gap-2">
+                    {['foh', 'boh'].map(x => (
+                        <button key={x} type="button" role="radio" aria-checked={at.side === x} onClick={() => setWhere({ home: where.home, side: sideToStore(where.home, x) })}
+                            className={`flex-1 rounded-lg border px-2 py-2 text-[13px] font-bold ${at.side === x ? 'bg-dd-green text-white border-dd-green' : 'bg-white text-dd-text border-dd-line'}`}>{sideLabel(x, es)}</button>
+                    ))}
+                </div></div>
         </div>
     );
 }
@@ -1256,10 +1382,10 @@ function AddItemModal({ es, tx, today, weekKey, weekName, initial, onClose, onAd
     const days = useMemo(() => daysForWeek(weekKey, today, 6), [weekKey, today]);
     const [esName, setEsName] = useState('');
     const [unit, setUnit] = useState('');
-    const [sec, setSec] = useState(initial.sec || 'other');
+    const [where, setWhere] = useState({ home: initial.sec || 'other', side: null });
     return (
         <Sheet title={initial.alsoPick ? `${tx('Add to', 'Agregar a')} ${weekName(weekKey).toLowerCase()}` : tx('Add a prep item', 'Agregar prep')} onClose={onClose} tx={tx}>
-            <ItemFields {...{ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, setSec }} />
+            <ItemFields {...{ es, tx, en, setEn, esName, setEsName, unit, setUnit, where, setWhere }} />
             <div className="mt-3">
                 <div className="text-xs font-bold text-dd-text-2 mb-1">{tx('Need it by? (optional — marks it to prep)', '¿Para cuándo? (opcional — lo marca)')}</div>
                 <div className="flex flex-wrap gap-1">
@@ -1274,7 +1400,7 @@ function AddItemModal({ es, tx, today, weekKey, weekName, initial, onClose, onAd
             <div className="text-[11px] text-dd-text-2 mt-2">{tx('It stays on the list for next time.', 'Se queda en la lista para la próxima.')}</div>
             <div className="flex justify-end gap-2 mt-4">
                 <button type="button" onClick={onClose} className="text-sm font-bold px-3 py-2 rounded-lg bg-dd-bg text-dd-text-2">{tx('Cancel', 'Cancelar')}</button>
-                <button type="button" disabled={!en.trim()} onClick={() => onAdd({ en, es: esName, unit, sec, need })}
+                <button type="button" disabled={!en.trim()} onClick={() => onAdd({ en, es: esName, unit, sec: where.home, side: where.side, need })}
                     className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white disabled:opacity-40">{tx('Add', 'Agregar')}</button>
             </div>
         </Sheet>
@@ -1285,21 +1411,27 @@ function EditItemModal({ es, tx, item, onClose, onSave, onDelete }) {
     const [en, setEn] = useState(item?.en || '');
     const [esName, setEsName] = useState(item?.es || '');
     const [unit, setUnit] = useState(item?.unit || '');
-    const [sec, setSec] = useState(item?.sec || 'other');
+    const [first] = useState(item);   // as it was when the box opened
+    const [where, setWhere] = useState({ home: item?.home || 'other', side: item ? sideToStore(item.home, item.side) : null });
     useEffect(() => { if (!item) onClose(); }, [item, onClose]);
     if (!item) return null;
     return (
         <Sheet title={tx('Edit prep item', 'Editar prep')} onClose={onClose} tx={tx}>
-            <ItemFields {...{ es, tx, en, setEn, esName, setEsName, unit, setUnit, sec, setSec }} />
+            <ItemFields {...{ es, tx, en, setEn, esName, setEsName, unit, setUnit, where, setWhere }} />
             {item.by && item.by !== 'system' && <div className="text-[10.5px] text-dd-text-2 mt-2">{tx('Added by', 'Agregado por')} {stampLine(item.by, item.atISO)}</div>}
             <div className="flex items-center justify-between gap-2 mt-4">
                 <button type="button" onClick={() => { if (window.confirm(tx(`Delete "${item.en}" from the prep list?`, `¿Eliminar "${item.es}" de la lista?`))) onDelete(); }}
                     className="text-sm font-bold text-red-600 px-1">🗑 {tx('Delete', 'Eliminar')}</button>
                 <div className="flex gap-2">
                     <button type="button" onClick={onClose} className="text-sm font-bold px-3 py-2 rounded-lg bg-dd-bg text-dd-text-2">{tx('Cancel', 'Cancelar')}</button>
-                    <button type="button" disabled={!en.trim()} onClick={() => onSave({ en: en.trim(),
+                    <button type="button" disabled={!en.trim()} onClick={() => {
                         // Spanish was just a copy of the old English name? Keep it a copy of the new one.
-                        es: esName.trim() && !(esName.trim() === item.es && item.es === item.en) ? esName.trim() : en.trim(), unit, sec })}
+                        const next = { en: en.trim(), es: esName.trim() && !(esName.trim() === first.es && first.es === first.en) ? esName.trim() : en.trim(), unit: unit.trim(), sec: where.home };
+                        const was = { en: first.en, es: first.es, unit: first.unit, sec: first.home };
+                        const patch = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== was[k]));
+                        if (where.side !== sideToStore(first.home, first.side)) patch.side = where.side;
+                        onSave(patch);
+                    }}
                         className="text-sm font-bold px-4 py-2 rounded-lg bg-dd-green text-white disabled:opacity-40">{tx('Save', 'Guardar')}</button>
                 </div>
             </div>
