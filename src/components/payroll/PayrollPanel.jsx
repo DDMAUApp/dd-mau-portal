@@ -22,6 +22,7 @@ import { loadInputs, compute } from '../../data/payroll/compute.js';
 import { fileToBytes, parseToastFiles } from '../../data/payroll/toastParse.js';
 import {
     buildRosterView, syncWithToast, upsertPerson, staffDefaultsByKey,
+    archivePerson, restorePerson, archivedList,
 } from '../../data/payroll/roster.js';
 import { keyFromMaster } from '../../data/payroll/names.js';
 import { validate as validateExtra } from '../../data/payroll/extras.js';
@@ -35,6 +36,7 @@ import {
     seedAdjustmentsFromQueue, requeueItem, validateQueueItem,
 } from '../../data/payroll/queuedAdds.js';
 import { logError } from '../../data/logger.js';
+import { watchdogWrite } from '../../data/firestoreRevive';
 import { db } from '../../firebase';
 import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
 import { cardHours } from '../../data/timecards';
@@ -402,6 +404,10 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
     const [rev, setRev] = useState(0);                 // bump to re-render on ref mutation
     const [adjustments, setAdjustments] = useState([]); // pay-adds as discrete line items
     const bump = () => setRev((r) => r + 1);
+    // People & DD "Edit list" (2026-12-19): tick people → Remove → are-you-sure.
+    const [editList, setEditList] = useState(false);
+    const [picked, setPicked] = useState(() => new Set());   // `${loc}|${key}`
+    const [confirmRemove, setConfirmRemove] = useState(null); // {people:[…]} | {salary:{loc,i,name}}
 
     // ── Work-loss protection (2026-07-28, Andrew: "if i moved the page
     // down too much it reloaded the page and i lose all my work") ──────
@@ -847,8 +853,11 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
             const isNewPeriod = !!guessed && guessed !== period;
             const per = guessed || period;
             const defaults = staffDefaultsByKey(staffList);
+            const cameBack = [];
             for (const loc of LOCS) {
-                syncWithToast(roster, loc, p.exports.employees[loc] || {}, per, defaults);
+                const emps = p.exports.employees[loc] || {};
+                for (const a of archivedList(roster, loc)) if (emps[a.key]) cameBack.push(`${a.first} ${a.last}`);
+                syncWithToast(roster, loc, emps, per, defaults);
             }
             await saveRoster(roster);     // new names persist (section pre-filled or null)
             // Warm the heavy doc-generation chunks NOW, while THIS bundle is known
@@ -891,6 +900,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
             setGenerated(null);
             bump();
             toast('Imported.');
+            if (cameBack.length) toast(`Back on the payroll list because Toast has hours for them: ${cameBack.join(', ')}. Check their pay rate and DD.`, { duration: 8000 });
         } catch (e) {
             toast('Import failed: ' + (e?.message || e));
         } finally { setBusy(false); }
@@ -941,6 +951,61 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
     const addSalary = (loc) => { roster[loc].salary.push({ first: '', last: '', amount: '', direct_deposit: true, no_tip: true, legal_name: '' }); bump(); };
     const editSalary = (loc, i, field, val) => { roster[loc].salary[i][field] = val; bump(); };
     const delSalary = (loc, i) => { roster[loc].salary.splice(i, 1); bump(); };
+    // ── take people off the list (archive) ──
+    // Never someone this payroll still needs: hours on the imported files, or a
+    // pay add (in this run or waiting in the queue) that would lose its person.
+    const whyCantRemove = (loc, p) => {
+        if (p.on_toast) return 'has hours this period';
+        if (adjustments.some((a) => a.loc === loc && a.key === p.key)) return 'has a pay add in this run';
+        if (activeQueueItems(queue?.items).some((a) => a.loc === loc && a.key === p.key)) return 'has a queued pay add';
+        return '';
+    };
+    const pickedPeople = LOCS.flatMap((loc) => rosterView[loc].people
+        .filter((p) => picked.has(`${loc}|${p.key}`) && !whyCantRemove(loc, p))
+        .map((p) => ({ loc, key: p.key, name: `${p.first} ${p.last}`.trim() })));
+    const togglePick = (loc, key) => setPicked((s) => {
+        const n = new Set(s); const id = `${loc}|${key}`;
+        if (n.has(id)) n.delete(id); else n.add(id);
+        return n;
+    });
+    const closeEditList = () => { setEditList(false); setPicked(new Set()); };
+    const doRemove = async () => {
+        if (busy || !confirmRemove) return;
+        if (confirmRemove.salary) {
+            delSalary(confirmRemove.salary.loc, confirmRemove.salary.i);
+            setAck(false);
+            setConfirmRemove(null);
+            toast('Removed. Press Save people to keep the change.');
+            return;
+        }
+        const list = confirmRemove.people;
+        const stamp = { by: staffName || '', at: new Date().toISOString() };
+        setBusy(true);
+        const moved = list.filter((x) => archivePerson(roster, x.loc, x.key, stamp));
+        try {
+            await watchdogWrite(saveRoster(roster));
+            toast(`${moved.length} removed from the payroll list.`);
+            closeEditList();
+        } catch (e) {
+            for (const x of moved) restorePerson(roster, x.loc, x.key);
+            toast('Did NOT save, so nobody was removed. Try again. ' + (e?.message || ''), { kind: 'error' });
+        } finally {
+            setConfirmRemove(null); setAck(false); setBusy(false); bump();
+        }
+    };
+    const putBack = async (loc, p) => {
+        if (busy) return;
+        const before = roster[loc].archived[p.key];
+        setBusy(true);
+        restorePerson(roster, loc, p.key);
+        try {
+            await watchdogWrite(saveRoster(roster));
+            toast(`${p.first} ${p.last} is back on the list.`);
+        } catch (e) {
+            archivePerson(roster, loc, p.key, { by: before.archived_by, at: before.archived_at });
+            toast('Did NOT save. Try again. ' + (e?.message || ''), { kind: 'error' });
+        } finally { setAck(false); setBusy(false); bump(); }
+    };
     const savePeople = async () => {
         setBusy(true);
         try { await saveRoster(roster); toast('Saved — carries to next payroll.'); }
@@ -1201,9 +1266,23 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                         </div>
                     )}
                     <div>
-                        <h4 className="font-bold text-dd-text mb-1">People & Direct Deposit</h4>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                            <h4 className="font-bold text-dd-text">People & Direct Deposit</h4>
+                            {editList ? (
+                                <button type="button" onClick={closeEditList} className="px-3 py-1.5 rounded-lg border border-dd-line text-xs font-bold text-dd-text">Done</button>
+                            ) : (
+                                <button type="button" onClick={() => setEditList(true)} className="px-3 py-1.5 rounded-lg border border-dd-line text-xs font-bold text-dd-text">✏️ Edit list</button>
+                            )}
+                        </div>
                         <p className="text-xs text-dd-text-2">This list is live — what you set carries to every future payroll. Set anyone marked <span className="text-red-600 font-bold">NEW</span> (FOH/BOH + Direct Deposit). Hours come from Toast; the <b>pay rate</b> defaults to Toast but you can change it here. <b>A rate you set becomes that person's master rate</b> — it stays at that price every period (even if Toast later reports something else) until you change it again or tap <b>↺</b> to go back to Toast. Rows where the master rate differs from the current Toast Rate are highlighted <span className="text-red-600 font-bold">red</span>.</p>
                     </div>
+                    {editList && (
+                        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2">
+                            <span className="text-xs text-dd-text">Tick the people to take off the list.</span>
+                            <button type="button" disabled={!pickedPeople.length || busy} onClick={() => setConfirmRemove({ people: pickedPeople })}
+                                className="shrink-0 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold disabled:opacity-40">Remove{pickedPeople.length ? ` ${pickedPeople.length}` : ''}</button>
+                        </div>
+                    )}
                     {LOCS.map((loc) => (
                         <div key={loc}>
                             <div className="font-bold text-dd-green mb-1">{LOC_NAMES[loc]}</div>
@@ -1217,9 +1296,19 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                         {rosterView[loc].people.map((p) => (
                                             <Fragment key={p.key}>
                                             <tr className={rateMismatch(p) ? 'bg-red-100' : (p.needs_setup ? 'bg-red-50' : (p.job_pay ? 'bg-amber-50' : ''))}>
-                                                <td className="py-1 pr-2">{p.first} {p.last}
+                                                <td className="py-1 pr-2">
+                                                    {editList && !whyCantRemove(loc, p) ? (
+                                                        <label className="inline-flex items-center align-middle gap-2 py-1 cursor-pointer">
+                                                            <input type="checkbox" checked={picked.has(`${loc}|${p.key}`)} onChange={() => togglePick(loc, p.key)}
+                                                                aria-label={`Remove ${p.first} ${p.last}`} className="w-5 h-5 accent-red-600 shrink-0" />
+                                                            <span>{p.first} {p.last}</span>
+                                                        </label>
+                                                    ) : <>{p.first} {p.last}</>}
                                                     {p.needs_setup && <span className="ml-1 text-red-600 font-bold">NEW</span>}
-                                                    {!p.on_toast && !p.needs_setup && <span className="ml-1 text-dd-text-2">(no hours)</span>}</td>
+                                                    {p.back_from_archive && <span className="ml-1 text-amber-700 font-bold">BACK: check pay + DD</span>}
+                                                    {editList && whyCantRemove(loc, p)
+                                                        ? <span className="ml-1 text-dd-text-2">({whyCantRemove(loc, p)}, can't remove)</span>
+                                                        : (!p.on_toast && !p.needs_setup && <span className="ml-1 text-dd-text-2">(no hours)</span>)}</td>
                                                 <td className="px-1 text-right">{p.on_toast ? h2((p.reg_hours || 0) + (p.ot_hours || 0)) : '—'}</td>
                                                 <td className="px-1 text-right align-top">
                                                     {p.jobs && p.jobs.length > 1 ? (
@@ -1312,6 +1401,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                 const key = keyFromMaster(first, last);
                                 if (!key) { toast('Enter a name.'); return; }
                                 if (roster[loc].people[key]) { toast('That name is already on the roster.'); return; }
+                                if (roster[loc].archived?.[key]) { toast('They are under Removed people below. Tap Put back.'); return; }
                                 upsertPerson(roster, loc, key, { first, last });
                                 bump();
                                 persistRosterQuiet();
@@ -1326,13 +1416,27 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                                 <td className="pr-1"><input value={s.last || ''} onChange={(e) => editSalary(loc, i, 'last', e.target.value)} placeholder="Last" className="border border-dd-line rounded px-1 py-0.5 w-24" /></td>
                                                 <td className="pr-1"><input type="number" step="0.01" value={s.amount || ''} onChange={(e) => editSalary(loc, i, 'amount', e.target.value)} placeholder="$/period" className="border border-dd-line rounded px-1 py-0.5 w-24" /></td>
                                                 <td className="pr-1 text-center"><label className="text-[10px]"><input type="checkbox" checked={s.direct_deposit !== false} onChange={(e) => editSalary(loc, i, 'direct_deposit', e.target.checked)} /> DD</label></td>
-                                                <td><button onClick={() => delSalary(loc, i)} className="text-red-600 text-[11px]">remove</button></td>
+                                                <td><button onClick={() => { const name = `${s.first || ''} ${s.last || ''}`.trim(); if (name) setConfirmRemove({ salary: { loc, i, name } }); else delSalary(loc, i); }} className="text-red-600 text-[11px]">remove</button></td>
                                             </tr>
                                         ))}
                                         <tr><td colSpan={5}><button onClick={() => addSalary(loc)} className="text-dd-green text-[11px] font-bold">+ add salary person</button></td></tr>
                                     </tbody>
                                 </table>
                             </div>
+                            {archivedList(roster, loc).length > 0 && (
+                                <details className="mt-2 rounded-lg border border-dd-line bg-dd-bg/40 px-2 py-1.5 text-[11px]">
+                                    <summary className="cursor-pointer font-bold text-dd-text-2">Removed people ({archivedList(roster, loc).length})</summary>
+                                    <div className="mt-1 divide-y divide-dd-line">
+                                        {archivedList(roster, loc).map((p) => (
+                                            <div key={p.key} className="flex items-center justify-between gap-2 py-1">
+                                                <span className="text-dd-text">{p.first} {p.last}
+                                                    {p.archived_at && <span className="text-dd-text-2"> · removed {new Date(p.archived_at).toLocaleDateString('en-US')}{p.archived_by ? ` by ${p.archived_by}` : ''}</span>}</span>
+                                                <button type="button" disabled={busy} onClick={() => putBack(loc, p)} className="shrink-0 px-2 py-1 text-dd-green font-bold disabled:opacity-40">Put back</button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </details>
+                            )}
                         </div>
                     ))}
                     {rateOverrides.length > 0 && (
@@ -1679,6 +1783,31 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                     className="px-3 py-2 rounded-lg border border-dd-line text-sm font-bold text-dd-text">Open Notes tab</button>
                                 <button onClick={() => setShowNotesPopup(false)}
                                     className="px-4 py-2 rounded-lg bg-dd-green text-white text-sm font-bold">Close</button>
+                            </div>
+                        </div>
+                    </div>
+                </ModalPortal>
+            )}
+
+            {confirmRemove && (
+                <ModalPortal onBackPress={() => { if (!busy) setConfirmRemove(null); }}>
+                    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => { if (!busy) setConfirmRemove(null); }}>
+                        <div role="dialog" aria-modal="true" className="bg-white rounded-2xl p-5 w-full max-w-md max-h-[80vh] overflow-y-auto shadow-xl" onClick={(e) => e.stopPropagation()}>
+                            <h3 className="text-base font-black text-dd-text mb-2">Are you sure?</h3>
+                            {confirmRemove.salary ? (
+                                <p className="text-sm text-dd-text">Remove <b>{confirmRemove.salary.name}</b> from salary at {LOC_NAMES[confirmRemove.salary.loc]}? They won't be paid in the next payroll.</p>
+                            ) : (
+                                <>
+                                    <p className="text-sm text-dd-text mb-2">Take {confirmRemove.people.length === 1 ? 'this person' : `these ${confirmRemove.people.length} people`} off the payroll list?</p>
+                                    <ul className="text-sm text-dd-text font-bold mb-2 space-y-0.5">
+                                        {confirmRemove.people.map((x) => <li key={`${x.loc}|${x.key}`}>{x.name} <span className="font-normal text-dd-text-2">· {LOC_NAMES[x.loc]}</span></li>)}
+                                    </ul>
+                                    <p className="text-xs text-dd-text-2">Past payrolls don't change. They move to "Removed people", where you can put them back.</p>
+                                </>
+                            )}
+                            <div className="flex justify-end gap-2 mt-4">
+                                <button type="button" disabled={busy} onClick={() => setConfirmRemove(null)} className="px-4 py-2 rounded-lg border border-dd-line text-sm font-bold text-dd-text disabled:opacity-40">Cancel</button>
+                                <button type="button" disabled={busy} onClick={doRemove} className="px-4 py-2 rounded-lg bg-red-600 text-white text-sm font-bold disabled:opacity-50">{busy ? 'Saving…' : 'Yes, remove'}</button>
                             </div>
                         </div>
                     </div>

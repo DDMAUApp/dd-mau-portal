@@ -44,6 +44,9 @@ export function normalizeRoster(data) {
             if (p.last_seen === undefined) p.last_seen = '';
             p.key = key;
         }
+        // People taken off the list (2026-12-19). Same record, parked here.
+        const arch = out[loc].archived;
+        if (!arch || typeof arch !== 'object' || Array.isArray(arch)) out[loc].archived = {};
     }
     return out;
 }
@@ -58,6 +61,45 @@ export function splitLegal(legalName) {
     const idx = legalName.lastIndexOf(' ');
     if (idx >= 0) return [legalName.slice(0, idx).trim(), legalName.slice(idx + 1).trim()];
     return [legalName, ''];
+}
+
+/**
+ * Take someone off the People & DD list (2026-12-19, Andrew: "i have some staff
+ * that i dont need on there anymore"). Nothing is erased: the whole record
+ * (section, DD, locked rates, legal name) moves to data[loc].archived, where the
+ * engine never looks, and restorePerson puts it back unchanged.
+ */
+export function archivePerson(data, loc, key, { by = '', at = '' } = {}) {
+    const people = data[loc].people;
+    if (!Object.prototype.hasOwnProperty.call(people, key)) return false;
+    const rec = { ...people[key], archived_at: at, archived_by: by };
+    delete rec.key;
+    if (!data[loc].archived) data[loc].archived = {};
+    data[loc].archived[key] = rec;
+    delete people[key];
+    return true;
+}
+
+/** Put an archived person back with the settings they left with. */
+export function restorePerson(data, loc, key) {
+    const arch = data[loc].archived || {};
+    if (!Object.prototype.hasOwnProperty.call(arch, key)) return false;
+    // Already back on the list (added by hand / an older app) → the live record wins.
+    if (!Object.prototype.hasOwnProperty.call(data[loc].people, key)) {
+        const p = { ...arch[key], key };
+        delete p.archived_at;
+        delete p.archived_by;
+        data[loc].people[key] = p;
+    }
+    delete arch[key];
+    return true;
+}
+
+/** Archived people for one store, A→Z by last name. */
+export function archivedList(data, loc) {
+    const arch = (data[loc] && data[loc].archived) || {};
+    const k = (p) => `${p.last || ''} ${p.first || ''}`.toLowerCase();
+    return Object.keys(arch).map((key) => ({ ...arch[key], key })).sort((a, b) => (k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0));
 }
 
 /**
@@ -79,6 +121,10 @@ export function syncWithToast(data, loc, toastEmps, period, staffDefaults) {
     };
     for (const key of Object.keys(toastEmps)) {
         const t = toastEmps[key];
+        // An archived person who is on this Toast export WORKED — they must be
+        // paid, so they come back with their old settings, flagged on the People
+        // step (back_from_archive) so the owner double-checks rate + DD.
+        if (restorePerson(data, loc, key)) people[key].back_from_archive = period;
         if (Object.prototype.hasOwnProperty.call(people, key)) {
             const p = people[key];
             rememberJobs(p, t);
@@ -272,6 +318,7 @@ export function buildRosterView(data, exportsEmployees) {
                 ot_hours: t ? t.ot_hours : null,
                 toast_rate: t ? t.toast_rate : null,
                 needs_setup: onToast && !section,
+                back_from_archive: onToast && !!p.back_from_archive && p.back_from_archive === p.last_seen,
                 // Per-job detail for the People step (2026-09-22).
                 jobs: t
                     ? ((t.lines && t.lines.length > 1) ? jobsForPeople(t) : [])

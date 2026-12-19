@@ -161,3 +161,52 @@ describe('People & DD page shows both jobs’ pay', () => {
         expect(saved.MH.people.rosadiaz.rate_override).toBe(17);
     });
 });
+
+// ── Edit list: remove people with an are-you-sure (2026-12-19) ────────────
+describe('People & DD edit list', () => {
+    const two = () => ({
+        version: 1,
+        WG: { people: {
+            rosadiaz: { first: 'Rosa', last: 'Diaz', section: 'BOH', direct_deposit: true, last_rate: 16 },
+            samlee: { first: 'Sam', last: 'Lee', section: 'FOH', last_rate: 12 },
+        }, salary: [] },
+        MH: { people: {}, salary: [] },
+    });
+    const open = async () => {
+        sessionStorage.setItem('ddmau:payrollUnlocked', '1');
+        store.loadRoster.mockResolvedValueOnce(two());
+        store.saveRoster.mockClear();
+        render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+        await screen.findByText(/Import this period's Toast files/i);
+        fireEvent.click(screen.getAllByText(/People/i)[0]);
+        fireEvent.click(await screen.findByText(/Edit list/));
+    };
+    it('asks first; Cancel changes nothing; Yes moves them to Removed people; Put back returns them', async () => {
+        await open();
+        expect(screen.getByText('Remove').disabled).toBe(true);
+        fireEvent.click(screen.getByLabelText('Remove Rosa Diaz'));
+        fireEvent.click(screen.getByText('Remove 1'));
+        expect(await screen.findByText('Are you sure?')).toBeTruthy();
+        fireEvent.click(screen.getByText('Cancel'));
+        expect(store.saveRoster).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByText('Remove 1'));
+        fireEvent.click(await screen.findByText('Yes, remove'));
+        await screen.findByText('Removed people (1)');
+        const saved = store.saveRoster.mock.calls.at(-1)[0];
+        expect(Object.keys(saved.WG.people)).toEqual(['samlee']);
+        expect(saved.WG.archived.rosadiaz).toMatchObject({ direct_deposit: true, archived_by: 'Andrew' });
+        fireEvent.click(screen.getByText('Put back'));
+        await waitFor(() => expect(screen.queryByText(/Removed people/)).toBeNull());
+        expect(Object.keys(store.saveRoster.mock.calls.at(-1)[0].WG.people).sort()).toEqual(['rosadiaz', 'samlee']);
+    });
+    it('a failed save keeps the person on the list', async () => {
+        await open();
+        store.saveRoster.mockRejectedValueOnce(new Error('offline'));
+        fireEvent.click(screen.getByLabelText('Remove Sam Lee'));
+        fireEvent.click(screen.getByText('Remove 1'));
+        fireEvent.click(await screen.findByText('Yes, remove'));
+        await waitFor(() => expect(screen.queryByText('Are you sure?')).toBeNull());
+        expect(screen.queryByText(/Removed people/)).toBeNull();
+        expect(screen.getByLabelText('Remove Sam Lee')).toBeTruthy();
+    });
+});
