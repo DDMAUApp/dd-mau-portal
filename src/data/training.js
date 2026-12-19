@@ -3034,7 +3034,7 @@ export const MODULES = [
                     "DD Mau-specific facts you MUST know cold:",
                     "• Our oyster sauce IS gluten-free. Many oyster sauces aren't — ours is. This matters for anything that uses oyster sauce in the marinade or the lo mein sauce.",
                     "• Fish sauce contains FISH. It is in the Vietnamese Vinaigrette and the lemongrass meat marinade — both of which also add ⚠ MSG.",
-                    "• Our HOUSE hoisin contains PEANUT (we add peanut butter), plus SOY and WHEAT from the base hoisin. It is in our Hoisin sauce and Peanut Dressing. The Vegan Beef marinade also uses hoisin — until the kitchen confirms which hoisin, treat Vegan Beef as a possible PEANUT allergen (it is definitely soy + wheat).",
+                    "• Our HOUSE hoisin contains PEANUT (we add peanut butter), plus SOY and WHEAT from the base hoisin. It is in our Hoisin sauce and Peanut Dressing. The Vegan Beef marinade uses a DIFFERENT sauce with NO peanut butter — Vegan Beef is soy + wheat, not peanut.",
                     "• Vegan Cream Cheese is made from ALMOND. Tree nut allergen.",
                     "• Vegetarian fish sauce is SOY-based. Used in the Vegan Vietnamese Vinaigrette.",
                     "• Crushed peanuts go on Vermicelli Bowls and Salad Bowls by default. Always ask about peanut allergies — and even then, omit them if a guest looks unsure.",
@@ -3048,7 +3048,7 @@ export const MODULES = [
                     "Datos específicos de DD Mau que DEBES saber al pie de la letra:",
                     "• Nuestra salsa de ostión ES sin gluten. Muchas salsas de ostión no lo son — la nuestra sí. Esto importa para cualquier cosa con salsa de ostión en marinado o salsa lo mein.",
                     "• La salsa de pescado contiene PESCADO. Va en la Vinagreta Vietnamita y en el marinado de carne con hierba limón — y a los dos también se les agrega ⚠ MSG.",
-                    "• Nuestro hoisin de la CASA contiene CACAHUATE (le agregamos crema de cacahuate), más SOYA y TRIGO del hoisin base. Va en nuestra salsa Hoisin y en el Peanut Dressing. El marinado de la carne vegana también lleva hoisin — hasta que cocina confirme cuál hoisin, trata la Carne Vegana como posible alérgeno de CACAHUATE (seguro lleva soya + trigo).",
+                    "• Nuestro hoisin de la CASA contiene CACAHUATE (le agregamos crema de cacahuate), más SOYA y TRIGO del hoisin base. Va en nuestra salsa Hoisin y en el Peanut Dressing. El marinado de la carne vegana usa OTRA salsa SIN crema de cacahuate — la Carne Vegana lleva soya + trigo, no cacahuate.",
                     "• El Queso Crema Vegano se hace de ALMENDRA. Alérgeno de fruto seco.",
                     "• La salsa de pescado vegetariana es a base de SOYA. Se usa en la Vinagreta Vietnamita Vegana.",
                     "• Los cacahuates molidos van encima de Vermicelli Bowls y Salad Bowls por defecto. Siempre pregunta por alergia al cacahuate — y aún así, omítelos si el cliente se ve dudoso.",
@@ -3118,8 +3118,8 @@ export const MODULES = [
                                         msg: "●"
                                     },
                                     vegan: "✓*",
-                                    notesEn: "Comes WITH an egg roll (wheat + egg) and crushed peanuts BY DEFAULT — both can be removed. Wheat/egg allergy = NO egg roll. Peanut allergy = NO peanuts. Vegan = NO egg roll (the veggie egg roll has an egg wrapper) + vegan protein + vegan sauce. Vinaigrette has fish sauce (sub Vegan Vinaigrette). Soy/fish/sesame come from the default egg roll + your protein/sauce — no egg roll + Veggie protein + Vinaigrette, Sweet Chili or DD = soy-free. Gluten-free only with a matching protein + sauce (tofu and vegan proteins are marinated in soy sauce = WHEAT).",
-                                    notesEs: "Viene CON egg roll (trigo + huevo) y cacahuate molido POR DEFECTO — los dos se pueden quitar. Alergia a trigo/huevo = SIN egg roll. Alergia a cacahuate = SIN cacahuate. Vegano = SIN egg roll (el veggie egg roll lleva envoltura con huevo) + proteína vegana + salsa vegana. La vinagreta lleva salsa de pescado (sustituye por la Vegana). La soya/pescado/ajonjolí vienen del egg roll por defecto + tu proteína/salsa — sin egg roll + proteína de verduras + Vinagreta, Sweet Chili o DD = sin soya. Sin gluten solo con proteína y salsa adecuadas (el tofu y las proteínas veganas se marinan en salsa de soya = TRIGO)."
+                                    notesEn: "Comes WITH an egg roll (wheat + egg) and crushed peanuts BY DEFAULT — both can be removed. Egg allergy = NO Vietnamese egg roll. Wheat allergy / gluten-free = NO egg roll + NO FRIED SHALLOTS. Peanut allergy = NO peanuts. Vegan = VEGGIE egg roll only (egg-free wrapper — never the Vietnamese one, it has pork) + vegan protein + vegan sauce. Vinaigrette has fish sauce (sub Vegan Vinaigrette). Soy/fish/sesame come from the default egg roll + your protein/sauce — no egg roll + Veggie protein + Vinaigrette, Sweet Chili or DD = soy-free. Gluten-free only with a matching protein + sauce (tofu and vegan proteins are marinated in soy sauce = WHEAT).",
+                                    notesEs: "Viene CON egg roll (trigo + huevo) y cacahuate molido POR DEFECTO — los dos se pueden quitar. Alergia a huevo = SIN egg roll vietnamita. Alergia a trigo / sin gluten = SIN egg roll + SIN CEBOLLA FRITA (fried shallots). Alergia a cacahuate = SIN cacahuate. Vegano = solo el VEGGIE egg roll (envoltura sin huevo — nunca el vietnamita, lleva cerdo) + proteína vegana + salsa vegana. La vinagreta lleva salsa de pescado (sustituye por la Vegana). La soya/pescado/ajonjolí vienen del egg roll por defecto + tu proteína/salsa — sin egg roll + proteína de verduras + Vinagreta, Sweet Chili o DD = sin soya. Sin gluten solo con proteína y salsa adecuadas (el tofu y las proteínas veganas se marinan en salsa de soya = TRIGO)."
                                 },
                                 {
                                     itemEn: "Salad Bowl",
@@ -3135,8 +3135,8 @@ export const MODULES = [
                                         msg: "●"
                                     },
                                     vegan: "✓*",
-                                    notesEn: "Same as Vermicelli Bowl (egg roll + peanuts by default, both removable; vegan = no egg roll; soy/fish/sesame come from the egg roll + your protein/sauce), spring mix instead of noodles.",
-                                    notesEs: "Igual que el Vermicelli Bowl (egg roll + cacahuate por defecto, ambos se pueden quitar; vegano = sin egg roll; la soya/pescado/ajonjolí vienen del egg roll + tu proteína/salsa), mezcla de hojas en vez de fideos."
+                                    notesEn: "Same as Vermicelli Bowl (egg roll + peanuts by default, both removable; gluten-free = NO egg roll + NO FRIED SHALLOTS; vegan = veggie egg roll only; soy/fish/sesame come from the egg roll + your protein/sauce), spring mix instead of noodles.",
+                                    notesEs: "Igual que el Vermicelli Bowl (egg roll + cacahuate por defecto, ambos se pueden quitar; sin gluten = SIN egg roll + SIN CEBOLLA FRITA (fried shallots); vegano = solo veggie egg roll; la soya/pescado/ajonjolí vienen del egg roll + tu proteína/salsa), mezcla de hojas en vez de fideos."
                                 },
                                 {
                                     itemEn: "Rice Bowl",
@@ -3150,8 +3150,8 @@ export const MODULES = [
                                         soy: "◐"
                                     },
                                     vegan: "✓*",
-                                    notesEn: "Default has over-easy egg — request 'no egg' for vegan. No peanuts by default (optional). GLUTEN-FREE ONLY with a gluten-free protein + gluten-free sauce: lemongrass chicken/steak/shrimp and veggie are GF (our oyster sauce is GF); tofu and vegan beef/shrimp/chikn are marinated in soy sauce or hoisin = WHEAT; roast pork is dipped in soy sauce and fried fish is coated — ask the kitchen before calling either GF. Vegan + gluten-free = Veggie protein only. Soy depends on protein + sauce.",
-                                    notesEs: "Por defecto lleva huevo estrellado — pide 'sin huevo' para vegano. Sin cacahuate por defecto (opcional). SIN GLUTEN SOLO con proteína sin gluten + salsa sin gluten: pollo/res/camarón con hierba limón y verduras son sin gluten (nuestra salsa de ostión es sin gluten); el tofu y la carne/camarón/pollo veganos se marinan en soya u hoisin = TRIGO; el cerdo asado se baña en soya y el pescado frito lleva empanizado — pregunta a cocina antes de decir que son sin gluten. Vegano + sin gluten = solo proteína de verduras. La soya depende de la proteína + salsa."
+                                    notesEn: "Default has over-easy egg — request 'no egg' for vegan. No peanuts by default (optional). GLUTEN-FREE ONLY with a gluten-free protein + gluten-free sauce: lemongrass chicken/steak/shrimp/pork, combo, salmon, tofu and veggie are GF (our oyster sauce is GF); vegan beef/shrimp/chikn = WHEAT; fried fish and coconut shrimp are NOT GF. The pork on the line is LEMONGRASS pork; ROAST pork (fried rice) is dipped in soy sauce = WHEAT. Vegan + gluten-free = Veggie or Tofu. Soy depends on protein + sauce.",
+                                    notesEs: "Por defecto lleva huevo estrellado — pide 'sin huevo' para vegano. Sin cacahuate por defecto (opcional). SIN GLUTEN SOLO con proteína sin gluten + salsa sin gluten: pollo/res/camarón/cerdo con hierba limón, combo, salmón, tofu y verduras son sin gluten (nuestra salsa de ostión es sin gluten); la carne/camarón/pollo veganos = TRIGO; el pescado frito y el camarón con coco NO son sin gluten. El cerdo de la línea es de HIERBA LIMÓN; el cerdo ASADO (arroz frito) se baña en soya = TRIGO. Vegano + sin gluten = verduras o tofu. La soya depende de la proteína + salsa."
                                 },
                                 {
                                     itemEn: "Pho (regular)",
@@ -3159,12 +3159,13 @@ export const MODULES = [
                                     v: {
                                         fish: "●",
                                         shell: "◐",
+                                        wheat: "◐",
                                         soy: "●",
                                         msg: "●"
                                     },
                                     vegan: "—",
-                                    notesEn: "GLUTEN-FREE. Broth uses fish sauce. Shellfish only if combo/shrimp/seafood. Regular size only — NO large pho.",
-                                    notesEs: "SIN GLUTEN. Caldo lleva salsa de pescado. Mariscos sólo en combo/camarón/seafood. Sólo tamaño regular."
+                                    notesEn: "GLUTEN-FREE, EXCEPT Seafood Pho (imitation crab = WHEAT). Broth uses fish sauce. Shellfish only if combo/shrimp/seafood. Regular size only — NO large pho.",
+                                    notesEs: "SIN GLUTEN, EXCEPTO el Seafood Pho (surimi = TRIGO). Caldo lleva salsa de pescado. Mariscos sólo en combo/camarón/seafood. Sólo tamaño regular."
                                 },
                                 {
                                     itemEn: "Pho *VEGAN",
@@ -3188,9 +3189,9 @@ export const MODULES = [
                                         sesame: "●",
                                         msg: "●"
                                     },
-                                    vegan: "✓*",
-                                    notesEn: "NOT gluten-free. EGG noodles (wheat + egg) + soy sauce. Sauce = oyster sauce (shellfish-derived) + sesame oil + chicken powder. Our oyster sauce is gluten-free, but the noodles and soy sauce still contain wheat. Vegan Lo Mein is on the menu and uses a separate sauce — confirm with the kitchen before promising vegan or shellfish-free.",
-                                    notesEs: "NO es sin gluten. Fideos de HUEVO (trigo + huevo) + salsa de soya. Salsa = ostión (derivado de marisco) + aceite de ajonjolí + polvo de pollo. Nuestra salsa de ostión es sin gluten, pero los fideos y la soya sí llevan trigo. El Lo Mein vegano está en el menú y usa una salsa aparte — confirma con cocina antes de prometer vegano o sin marisco."
+                                    vegan: "—",
+                                    notesEn: "NOT gluten-free. EGG noodles (wheat + egg) + soy sauce. Sauce = oyster sauce (shellfish-derived) + sesame oil + chicken powder. Our oyster sauce is gluten-free, but the noodles and soy sauce still contain wheat. NO Lo Mein is vegan — even with a vegan protein the noodles have EGG and the sauce has SHELLFISH (oyster). Vegan guests: offer Vegan Pho or Fried Rice with no egg.",
+                                    notesEs: "NO es sin gluten. Fideos de HUEVO (trigo + huevo) + salsa de soya. Salsa = ostión (derivado de marisco) + aceite de ajonjolí + polvo de pollo. Nuestra salsa de ostión es sin gluten, pero los fideos y la soya sí llevan trigo. NINGÚN Lo Mein es vegano — aun con proteína vegana, los fideos llevan HUEVO y la salsa lleva MARISCO (ostión). Clientes veganos: ofrece Pho Vegano o Arroz Frito sin huevo."
                                 },
                                 {
                                     itemEn: "Fried Rice",
@@ -3305,8 +3306,8 @@ export const MODULES = [
                                         msg: "●"
                                     },
                                     vegan: "—",
-                                    notesEn: "Official matrix lists lemongrass pork (fish sauce, GF). Recipe book Roast Pork is dipped in soy sauce (WHEAT). Ask the kitchen which pork is on the line before calling it gluten-free.",
-                                    notesEs: "La matriz oficial lista cerdo con hierba limón (salsa de pescado, sin gluten). El Cerdo Asado del recetario se baña en salsa de soya (TRIGO). Pregunta a cocina cuál cerdo hay antes de decir que es sin gluten."
+                                    notesEn: "The pork on the line is LEMONGRASS pork (fish sauce) = gluten-free. ROAST pork, used in Fried Rice, is dipped in soy sauce = WHEAT.",
+                                    notesEs: "El cerdo de la línea es de HIERBA LIMÓN (salsa de pescado) = sin gluten. El cerdo ASADO, del Arroz Frito, se baña en salsa de soya = TRIGO."
                                 },
                                 {
                                     itemEn: "Lemongrass Shrimp",
@@ -3376,24 +3377,22 @@ export const MODULES = [
                                     itemEn: "Tofu",
                                     itemEs: "Tofu",
                                     v: {
-                                        wheat: "●",
                                         soy: "●"
                                     },
                                     vegan: "✓",
-                                    notesEn: "Marinated in Kikkoman soy sauce = WHEAT. NOT gluten-free.",
-                                    notesEs: "Marinado en salsa de soya Kikkoman = TRIGO. NO es sin gluten."
+                                    notesEn: "Marinade = garlic + black pepper + water, NO soy sauce. Tofu itself is SOY. Gluten-free. Fried — shared fryer.",
+                                    notesEs: "Marinado = ajo + pimienta negra + agua, SIN salsa de soya. El tofu en sí es SOYA. Sin gluten. Frito — freidora compartida."
                                 },
                                 {
                                     itemEn: "Vegan Beef",
                                     itemEs: "Carne vegana",
                                     v: {
-                                        peanut: "◐",
                                         wheat: "●",
                                         soy: "●"
                                     },
                                     vegan: "✓",
-                                    notesEn: "Marinade = hoisin + soy sauce (wheat). If the house peanut-butter hoisin is used it is a PEANUT allergen — treat as possible peanut until the kitchen confirms. NOT gluten-free.",
-                                    notesEs: "Marinado = hoisin + salsa de soya (trigo). Si se usa el hoisin de la casa con crema de cacahuate es alérgeno de CACAHUATE — trátalo como posible cacahuate hasta que cocina confirme. NO es sin gluten."
+                                    notesEn: "Marinade = hoisin + soy sauce (wheat). NOT our house peanut-butter hoisin — no peanut. NOT gluten-free.",
+                                    notesEs: "Marinado = hoisin + salsa de soya (trigo). NO es nuestro hoisin de la casa con crema de cacahuate — sin cacahuate. NO es sin gluten."
                                 },
                                 {
                                     itemEn: "Vegan Shrimp / Vegan Chikn",
@@ -3411,8 +3410,8 @@ export const MODULES = [
                                     itemEs: "Verduras",
                                     v: {},
                                     vegan: "✓",
-                                    notesEn: "The only vegan AND gluten-free protein (per official matrix). Soy depends on sauce.",
-                                    notesEs: "La única proteína vegana Y sin gluten (según la matriz oficial). La soya depende de la salsa."
+                                    notesEn: "Vegan AND gluten-free. Soy depends on sauce.",
+                                    notesEs: "Vegana Y sin gluten. La soya depende de la salsa."
                                 },
                                 {
                                     itemEn: "Pho: Brisket / Rare Steak / Chicken",
@@ -3426,34 +3425,33 @@ export const MODULES = [
                                     itemEn: "Pho: Beef Meatball",
                                     itemEs: "Pho: albóndiga",
                                     v: {
-                                        wheat: "◐",
                                         soy: "◐"
                                     },
                                     vegan: "—",
-                                    notesEn: "Store-bought meatball — may contain soy/wheat.",
-                                    notesEs: "Albóndiga comprada — puede tener soya/trigo."
+                                    notesEn: "Store-bought meatball — NO wheat. May contain soy.",
+                                    notesEs: "Albóndiga comprada — SIN trigo. Puede tener soya."
                                 },
                                 {
                                     itemEn: "Pho: Seafood",
                                     itemEs: "Pho: mariscos",
                                     v: {
                                         fish: "●",
-                                        shell: "●"
+                                        shell: "●",
+                                        wheat: "●"
                                     },
                                     vegan: "—",
-                                    notesEn: "Shrimp + fish balls/crab/scallop/squid — shellfish AND fish.",
-                                    notesEs: "Camarón + bolas de pescado/cangrejo/vieira/calamar — marisco Y pescado."
+                                    notesEn: "Shrimp + fish balls/imitation crab/scallop/squid — shellfish AND fish. Imitation crab has WHEAT — NOT gluten-free.",
+                                    notesEs: "Camarón + bolas de pescado/surimi/vieira/calamar — marisco Y pescado. El surimi (imitación de cangrejo) lleva TRIGO — NO es sin gluten."
                                 },
                                 {
                                     itemEn: "Pho: Spicy Vegan Lemongrass (tofu/mushroom)",
                                     itemEs: "Pho: vegano picante con hierba limón (tofu/hongos)",
                                     v: {
-                                        wheat: "●",
                                         soy: "●"
                                     },
                                     vegan: "✓",
-                                    notesEn: "Fried tofu = soy-sauce marinade (wheat).",
-                                    notesEs: "Tofu frito = marinado de soya (trigo)."
+                                    notesEn: "Gluten-free. Tofu = soy; its marinade has no soy sauce.",
+                                    notesEs: "Sin gluten. Tofu = soya; su marinado no lleva salsa de soya."
                                 }
                             ]
                         },
@@ -3532,15 +3530,14 @@ export const MODULES = [
                                     itemEn: "Veggie Egg Rolls",
                                     itemEs: "Veggie Egg Rolls",
                                     v: {
-                                        eggs: "●",
                                         wheat: "●",
                                         soy: "●",
                                         sesame: "●",
                                         msg: "●"
                                     },
-                                    vegan: "—",
-                                    notesEn: "Wheat + EGG wrapper, soy + sesame oil in the mix — vegetarian, NOT vegan (kitchen to confirm the wrapper; if an egg-free wrapper is ever used this becomes vegan). Vegan bowls: order NO egg roll. Shared fryer.",
-                                    notesEs: "Envoltura de trigo + HUEVO, soya + aceite de ajonjolí en la mezcla — vegetariano, NO vegano (cocina debe confirmar la envoltura; si algún día se usa una envoltura sin huevo, pasa a ser vegano). Bowls veganos: pedir SIN egg roll. Freidora compartida."
+                                    vegan: "✓",
+                                    notesEn: "Wheat wrapper with NO EGG, soy + sesame oil in the mix — VEGAN. Not gluten-free. Shared fryer.",
+                                    notesEs: "Envoltura de trigo SIN HUEVO, soya + aceite de ajonjolí en la mezcla — VEGANO. No es sin gluten. Freidora compartida."
                                 },
                                 {
                                     itemEn: "Vegan Cheese Rolls",
@@ -3599,14 +3596,13 @@ export const MODULES = [
                                     itemEn: "Buffalo Sweet Chili Tofu",
                                     itemEs: "Buffalo Sweet Chili Tofu",
                                     v: {
-                                        milk: "◐",
                                         treenut: "◐",
                                         wheat: "◐",
                                         soy: "●"
                                     },
                                     vegan: "✓",
-                                    notesEn: "Tofu = soy. Buffalo sauce may contain dairy AND wheat — confirm with the kitchen before calling it dairy-free or gluten-free (menu lists it vegan; verify the sauce label).",
-                                    notesEs: "Tofu = soya. La salsa Buffalo puede tener lácteo Y trigo — confirma con cocina antes de decir que es sin lácteo o sin gluten (el menú lo marca vegano; revisa la etiqueta de la salsa)."
+                                    notesEn: "Tofu = soy. The buffalo sauce has NO milk — vegan. It may contain wheat — confirm with the kitchen before calling it gluten-free.",
+                                    notesEs: "Tofu = soya. La salsa Buffalo NO lleva leche — vegano. Puede tener trigo — confirma con cocina antes de decir que es sin gluten."
                                 },
                                 {
                                     itemEn: "Sweet Potato Waffle Fries",
