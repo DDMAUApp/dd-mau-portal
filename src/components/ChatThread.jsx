@@ -32,7 +32,7 @@ import { Component, memo, useState, useEffect, useLayoutEffect, useRef, useMemo,
 // the attach menu items + a Sparkles for the AI fix-grammar pill.
 import {
     Mic, Camera, Video, BarChart3, Ban, Smile, Sparkles, Calendar,
-    Paperclip, FileText,
+    Paperclip, FileText, AlertCircle,
 } from 'lucide-react';
 // 2026-08-11 (C8 file attachments) — a tap on a file bubble opens the
 // document via openExternalUrl (native → system browser sheet; web →
@@ -1599,6 +1599,11 @@ function ChatThreadInner({
     // before either setSending(true) committed, landing two
     // messages in Firestore. sendingRef updates synchronously.
     const sendingRef = useRef(false);
+    // 2026-12-19 — managers can mark the next message Important: the server
+    // sends a second alert after 3 hours to whoever hasn't read it.
+    const canMarkImportant = canPostAnnouncements(viewer, isAdmin, isManager);
+    const [important, setImportant] = useState(false);
+    useEffect(() => { setImportant(false); }, [chat?.id]);
     const schedulingRef = useRef(false);   // re-entry guard for handleScheduleSend (chat audit bug #3)
 
     // ── Failed-send queue ──────────────────────────────────────────
@@ -1639,8 +1644,10 @@ function ChatThreadInner({
         // sendingRef guards the same-tick double-fire (Enter + click before
         // React flushes the cleared draft); it's released on the next tick —
         // by then the draft state is '' so a second Enter is a no-op.
+        const capturedImportant = canMarkImportant && important;
         setDraft('');
         setReplyTarget(null);
+        setImportant(false);
         clearDraftStash();  // ST5 — a sent draft must never resurrect
         setTimeout(() => { sendingRef.current = false; }, 0);
         pinToBottom();      // own send always lands in view (2026-09-25)
@@ -1651,6 +1658,7 @@ function ChatThreadInner({
                 text: body,
                 replyTo: capturedReply,
                 forceDeliver: capturedNotify,
+                important: capturedImportant,
             });
         } catch (e) {
             console.warn('send text failed:', e);
@@ -1663,6 +1671,7 @@ function ChatThreadInner({
                     body,
                     replyTo: capturedReply,
                     forceDeliver: capturedNotify,
+                    important: capturedImportant,
                     failedAt: Date.now(),
                 }];
                 return next.slice(-5);
@@ -1694,6 +1703,7 @@ function ChatThreadInner({
                 text: item.body,
                 replyTo: item.replyTo,
                 forceDeliver: item.forceDeliver,
+                important: item.important === true,
             });
         } catch (e) {
             console.warn('retry send failed:', e);
@@ -1913,9 +1923,11 @@ function ChatThreadInner({
                 ...(att.kind === 'file' ? { filename: att.filename, size: att.size } : {}),
                 replyTo: replyTarget,
                 forceDeliver: true,
+                important: canMarkImportant && important,
             });
             setDraft('');
             setReplyTarget(null);
+            setImportant(false);
             clearDraftStash();  // ST5 — a sent caption must never resurrect
             setPendingAttachment(null);  // effect cleanup revokes URL
         } catch (err) {
@@ -3551,6 +3563,8 @@ function ChatThreadInner({
                 onOpenPoll={() => setShowPollModal(true)}
                 onOpenSchedule={() => setShowScheduleModal(true)}
                 onOpen86={() => setShow86Modal(true)}
+                important={important}
+                onSetImportant={canMarkImportant ? setImportant : null}
                 recordStartMs={recordStartRef.current}
                 // Staged attachment + cancel handle. Composer renders
                 // the preview pill + flips the send/mic toggle.
@@ -3990,6 +4004,11 @@ function MessageBubbleInner({
                                    keeps the white bubble on desktop. */
                                 : 'ddmau-bubble-other bg-white text-dd-text border border-dd-line rounded-bl-md')}`}
                     >
+                        {message.important === true && (
+                            <div className={`text-[11px] font-black mb-1 ${isMine ? 'text-amber-200' : 'text-amber-700'}`}>
+                                ❗ {tx('Important', 'Importante')}
+                            </div>
+                        )}
                         {/* Quoted reply preview — rendered ABOVE the bubble's
                             own content so the thread context reads top-down
                             (quote → reply body). Tap = scroll to the original
@@ -4463,6 +4482,7 @@ function Composer({
     onSendText, onPickImage, onPickVideo, onPickFile,
     onStartRecording, onStopRecording, onCancelRecording,
     onOpenPoll, onOpenSchedule, onOpen86,
+    important = false, onSetImportant = null,
     recordStartMs,
     // 2026-05-27 — Staged-attachment props. When the user picks a
     // photo/video or finishes a voice memo, the parent parks it in
@@ -5059,6 +5079,15 @@ function Composer({
                                 tone="danger"
                             />
                         )}
+                        {onSetImportant && (
+                            <AttachMenuItem
+                                Icon={AlertCircle}
+                                label={isEs ? 'Importante' : 'Important'}
+                                onClick={() => { onSetImportant(!important); setShowAttachMenu(false); }}
+                                disabled={sending}
+                                active={important}
+                            />
+                        )}
                         <AttachMenuItem
                             Icon={Smile}
                             label={isEs ? 'Emoji' : 'Emoji'}
@@ -5078,7 +5107,7 @@ function Composer({
                         )}
                         {/* #16 (2026-09-25) — hidden while an attachment is
                             staged: scheduling is text-only. */}
-                        {!empty && onOpenSchedule && !hasAttachment && (
+                        {!empty && onOpenSchedule && !hasAttachment && !important && (
                             <AttachMenuItem
                                 Icon={Calendar}
                                 label={isEs ? 'Programar envío' : 'Schedule send'}
@@ -5088,6 +5117,17 @@ function Composer({
                         )}
                     </div>
                 </>
+            )}
+            {important && (
+                <div className="mb-2 flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-300 pl-3 pr-1 py-1 text-[12px] text-amber-900">
+                    <span className="flex-1 min-w-0 leading-snug">
+                        <b>❗ {isEs ? 'Importante' : 'Important'}</b>{' · '}
+                        {isEs ? 'Quien no lo lea recibe otro aviso en 3 horas.' : "Anyone who hasn't read it gets a second alert after 3 hours."}
+                    </span>
+                    <button type="button" onClick={() => onSetImportant?.(false)}
+                        className="w-9 h-9 shrink-0 rounded-full font-black"
+                        aria-label={isEs ? 'Quitar importante' : 'Remove important'}>✕</button>
+                </div>
             )}
             {/* Composer row — same layout EVERYWHERE now:
                   [ + ] [ textarea ] [ 🎤 voice OR ➤ send ]
@@ -5247,7 +5287,7 @@ async function sendMessage({
     type, text = '', mediaUrl, mediaPath, mediaType,
     duration, width, height, thumbnailUrl, thumbnailPath,
     filename, size,                       // C8 — type 'file' document metadata
-    replyTo, poll, eightySixData, forceDeliver = false,
+    replyTo, poll, eightySixData, forceDeliver = false, important = false,
 }) {
     if (!chat?.id) return;
     // Breadcrumb every send for Sentry forensics — single chokepoint
@@ -5297,6 +5337,7 @@ async function sendMessage({
         ...replyToField,
         ...pollField,
         ...eightySixField,
+        ...(important ? { important: true } : {}),
         reactions: {},
         mentions,
         createdAt: serverTimestamp(),

@@ -26,6 +26,9 @@ import { recordAudit } from '../data/audit';
 import { toast } from '../toast';
 import EnableNotificationsBanner from './EnableNotificationsBanner';
 import ModalPortal from './ModalPortal';
+import AlertsStatusList from './AlertsStatusList';
+import { canPostAnnouncements } from '../data/chatPermissions';
+import { isAdminId, isManagerRoleTitle } from '../data/staff';
 
 export default function ChatNotifSettings({
     chats, language = 'en', staffName, staffList = [], setStaffList, viewer, onClose,
@@ -132,6 +135,10 @@ export default function ChatNotifSettings({
                         setStaffList={setStaffList}
                         language={language}
                     />
+
+                    {canPostAnnouncements(viewer, isAdminId(viewer?.id), isManagerRoleTitle(viewer?.role)) && (
+                        <AlertsStatusList language={language} staffName={staffName} startOpen={false} />
+                    )}
 
                     {/* Master push toggle */}
                     <label className="flex items-center justify-between gap-3 p-3 rounded-lg bg-dd-bg cursor-pointer">

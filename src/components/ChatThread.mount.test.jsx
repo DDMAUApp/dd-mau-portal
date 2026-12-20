@@ -8,7 +8,7 @@
 //     must re-render its bubble (msgFieldsEqual media fields)
 //   • a new incoming message, and a jump-to-message request
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent } from '@testing-library/react';
 
 const listeners = [];           // { path, wheres, cb }
 vi.mock('../firebase', () => ({ db: {}, storage: {} }));
@@ -181,5 +181,36 @@ describe('stale cached thread (Myia 2026-12-09)', () => {
             const threadReads = fs.getDocsFromServer.mock.calls.filter(c => c[0] && c[0].path === 'chats/c1/messages');
             expect(threadReads.length).toBe(0);
         } finally { vi.useRealTimers(); }
+    });
+});
+
+// 2026-12-19 — managers mark a message Important (server sends a second alert).
+describe('Important switch', () => {
+    const openMenu = () => fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    const send = async (container, text) => {
+        const fs = await import('firebase/firestore');
+        fs.addDoc.mockClear();
+        const box = container.querySelector('textarea');
+        await act(async () => { fireEvent.change(box, { target: { value: text } }); });
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^send/i })); await new Promise((r) => setTimeout(r, 5)); });
+        const call = fs.addDoc.mock.calls.find((c) => c[0]?.path === 'chats/c1/messages');
+        return call && call[1];
+    };
+    it('marks one message only, then switches itself off', async () => {
+        const { container } = mount(); emitMessages(MSGS);
+        openMenu(); fireEvent.click(screen.getByText('Important'));
+        expect(screen.getByText(/second alert after 3 hours/)).toBeTruthy();
+        expect(await send(container, 'Closed Monday')).toMatchObject({ text: 'Closed Monday', important: true });
+        expect(screen.queryByText(/second alert after 3 hours/)).toBeNull();
+        expect(await send(container, 'thanks')).not.toHaveProperty('important');
+    });
+    it('staff who cannot post announcements do not see it', () => {
+        mount({ staffName: 'Maria Lopez', viewer: staffList[1], isAdmin: false, isManager: false, viewerTier: 'member' });
+        emitMessages(MSGS); openMenu();
+        expect(screen.queryByText('Important')).toBeNull();
+    });
+    it('an Important message says so in its bubble', () => {
+        mount(); emitMessages([...MSGS, base('i1', 8, { type: 'text', text: 'Read me', important: true })]);
+        expect(screen.getByText(/❗ Important/)).toBeTruthy();
     });
 });

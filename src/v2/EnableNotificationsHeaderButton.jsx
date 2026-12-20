@@ -29,7 +29,9 @@
 // permission read + popover state.
 
 import { useState, useEffect, useRef } from 'react';
-import { enableFcmPush } from '../messaging';
+import { enableFcmPush, getPushPermission } from '../messaging';
+import { usePushPermission } from '../data/usePushPermission';
+import { latestStaffData } from '../data/staffDoc';
 import { toast } from '../toast';
 
 const DEVICE_ID_KEY = 'ddmau:fcmDeviceId';
@@ -60,12 +62,11 @@ export default function EnableNotificationsHeaderButton({
     const isEs = language === 'es';
     const tx = (en, es) => (isEs ? es : en);
 
-    const [permission, setPermission] = useState(() => {
-        if (typeof Notification === 'undefined') return 'unsupported';
-        return Notification.permission;
-    });
-    const [busy, setBusy] = useState(false);
     const [popoverOpen, setPopoverOpen] = useState(false);
+    // Re-read on sign-in and when the popover closes (they may have just
+    // changed it in the phone's Settings).
+    const [permission, setPermission] = usePushPermission(`${staffName}|${popoverOpen}`);
+    const [busy, setBusy] = useState(false);
     const popoverRef = useRef(null);
 
     // 2026-08-25 — fcmTokens is excluded from App's staffList shape-hash
@@ -88,16 +89,6 @@ export default function EnableNotificationsHeaderButton({
         return () => window.removeEventListener('ddmau:pushBound', onBound);
     }, [staffName]);
 
-    // Re-read permission on sign-in change + when the popover closes
-    // (the user may have toggled the OS setting in iPhone Settings).
-    useEffect(() => {
-        if (typeof Notification === 'undefined') {
-            setPermission('unsupported');
-            return;
-        }
-        setPermission(Notification.permission);
-    }, [staffName, popoverOpen]);
-
     // Close popover on click-outside.
     useEffect(() => {
         if (!popoverOpen) return;
@@ -117,7 +108,7 @@ export default function EnableNotificationsHeaderButton({
     // Resolve the four-state status. `needsRefresh` is the new state
     // for the "permission granted, but FCM token is missing" gap.
     if (permission === 'unsupported') return null;
-    const hasToken = boundOverride || deviceHasToken(staffName, staffList);
+    const hasToken = boundOverride || deviceHasToken(staffName, latestStaffData()?.list || staffList);   // the prop misses token changes
     const needsRefresh = permission === 'granted' && !hasToken;
     // Happy path — granted AND token registered. No UI.
     if (permission === 'granted' && hasToken) return null;
@@ -127,7 +118,7 @@ export default function EnableNotificationsHeaderButton({
         setBusy(true);
         try {
             const result = await enableFcmPush(staffName, staffList, setStaffList);
-            setPermission(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+            setPermission(await getPushPermission());
             if (result?.ok) {
                 toast(
                     successKey === 'refresh'
@@ -145,7 +136,7 @@ export default function EnableNotificationsHeaderButton({
             }
         } catch (e) {
             console.warn('header enable-notifications failed:', e);
-            setPermission(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+            setPermission(await getPushPermission());
             toast(tx('Something went wrong. Try again.', 'Algo salió mal. Intenta de nuevo.'),
                 { kind: 'error' });
         } finally {

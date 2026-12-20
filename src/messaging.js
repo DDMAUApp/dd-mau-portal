@@ -30,6 +30,7 @@ import { DEVICE_ID_KEY, getOrCreateDeviceId } from "./data/deviceId";
 import { doc, setDoc, runTransaction, onSnapshot } from "firebase/firestore";
 import { nextStaffRev, latestStaffData } from "./data/staffDoc";
 import { getReliabilityFlag } from "./data/reliabilityFlags";
+import { deviceForm } from "./data/pushStatus";
 import { planTokenBinding, notePushOutcome, SKIP_NO_CHANGE_FLAG } from "./data/noChangeSaves";
 import app, { db } from "./firebase";
 import { Capacitor } from "@capacitor/core";
@@ -110,6 +111,7 @@ async function loadNativePushPlugin() {
         // the original Proxy for the actual native calls.
         return {
             requestPermissions: p.requestPermissions.bind(p),
+            checkPermissions: p.checkPermissions ? p.checkPermissions.bind(p) : null,
             register: p.register.bind(p),
             addListener: p.addListener.bind(p),
             // 2026-06-08 — bind createChannel so we can ENSURE the Android
@@ -428,6 +430,31 @@ async function bindTokenToStaff(args, setOutcome, bootCheck) {
     }
 }
 
+// 2026-12-19 — this device's REAL notification setting, without prompting:
+// 'granted' | 'denied' | 'default' (never asked) | 'unsupported'.
+// The phone app has no browser `Notification` object, so every reminder that
+// read it saw "unsupported" and stayed hidden in the app.
+export async function getPushPermission() {
+    if (!isCapacitorNative()) return typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
+    try {
+        const plugin = await loadNativePushPlugin();
+        if (!plugin?.checkPermissions) return 'unsupported';
+        const r = (await plugin.checkPermissions())?.receive;
+        return r === 'granted' || r === 'denied' ? r : 'default';
+    } catch (e) {
+        console.warn('[push] checkPermissions failed:', e?.message);
+        return 'unsupported';
+    }
+}
+
+// iPhone only: opens DD Mau's page in the Settings app (Capacitor hands any
+// non-app address to iOS). Android has no such address — we show the steps.
+export function openPhoneSettings() {
+    if (!isCapacitorNative() || Capacitor.getPlatform() !== 'ios') return false;
+    window.location.href = 'app-settings:';
+    return true;
+}
+
 let messagingInstance = null;
 // Module-level flag for one-shot legacy SW cleanup (see enableFcmPush).
 let _swCleanedUp = false;
@@ -477,6 +504,14 @@ async function enableNativePush(staffName, staffList, setStaffList, opts = {}) {
     //    on first call; later calls return the current state. The
     //    permResult shape is { receive: 'granted' | 'denied' | 'prompt' }.
     let permResult;
+    // 2026-12-19 (Andrew): our own "required for work" screen comes BEFORE
+    // the phone's Allow box — iPhone shows that box once, ever, and its words
+    // can't be changed. So the app's automatic calls pass noPrompt: on a
+    // phone that was never asked they stop here, and AlertsOffScreen's button
+    // asks. Tablets never see that screen, so they still ask right away.
+    if (opts.noPrompt && deviceForm() === 'phone' && (await getPushPermission()) === 'default') {
+        return { ok: false, reason: 'not-asked-yet' };
+    }
     try {
         console.log('[push][native] step 2: requestPermissions');
         permResult = await plugin.requestPermissions();
@@ -630,6 +665,8 @@ async function getMessagingSafely() {
  *   boot. With flag skipNoChangeTx on, it may skip the transaction when the token
  *   is already bound. A person tapping a button never passes it: they're asking
  *   for the save, often because pushes stopped.
+ * @param {boolean} [opts.noPrompt] — automatic calls: never open the phone's
+ *   Allow box on a phone that hasn't been asked (AlertsOffScreen does that).
  * @returns {Promise<{ok: boolean, reason?: string, token?: string}>}
  */
 export async function enableFcmPush(staffName, staffList, setStaffList, opts = {}) {

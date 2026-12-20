@@ -184,10 +184,10 @@ describe('rosterGateOpen and the effects behind it', () => {
     it('App gates all three boot saves on it, and deps include it', () => {
         const app = readFileSync(resolve(process.cwd(), 'src/App.jsx'), 'utf8');
         expect(app.match(/if \(!rosterGate\) return;/g)).toHaveLength(3);
-        expect(app).toContain('[staffName, staffList, rosterGate]');
+        expect(app).toContain('[staffName, staffList, rosterGate, lateBind]');
         expect(app).toContain('[staffName, currentStaffRecord?.pwaInstalled, rosterGate]');
         expect(app).toContain('[staffName, currentStaffRecord?.id, rosterGate]');
-        expect(app).toContain('enableFcmPush(staffName, staffList, setStaffList, { bootCheck: true })');
+        expect(app).toContain('enableFcmPush(staffName, staffList, setStaffList, { bootCheck: true, noPrompt: true })');
     });
 });
 

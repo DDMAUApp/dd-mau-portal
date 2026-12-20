@@ -38,9 +38,9 @@
 // scroll feels broken on mobile and lets the user lose the modal by
 // accidentally scrolling away.
 //
-// Re-entrancy safe: a stacked modal restores the PREVIOUS overflow
-// value on unmount, not just an empty string, so closing the inner
-// modal does not unlock the outer one.
+// Re-entrancy safe: the page unlocks when the LAST open modal closes, in
+// whatever order they close. (Until 2026-12-19 each modal restored the value
+// it found, so two pop-ups closed oldest-first left the page locked.)
 //
 // 2026-06-02 — Optional `onBackPress` prop wires the modal into the
 // Android hardware-back stack via pushBackHandler. Callers can pass
@@ -56,6 +56,9 @@ import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { pushBackHandler } from '../capacitor-bridge';
 
+let openModals = 0;
+let overflowBefore = '';
+
 export default function ModalPortal({ children, onBackPress }) {
     // Ref to a zero-impact wrapper around the modal so the back handler can
     // find THIS modal's scrim (display:contents generates no box, so layout
@@ -64,9 +67,15 @@ export default function ModalPortal({ children, onBackPress }) {
     const wrapRef = useRef(null);
     useEffect(() => {
         if (typeof document === 'undefined') return;
-        const prev = document.body.style.overflow;
-        document.body.style.overflow = 'hidden';
-        return () => { document.body.style.overflow = prev; };
+        if (openModals === 0) {
+            overflowBefore = document.body.style.overflow;
+            document.body.style.overflow = 'hidden';
+        }
+        openModals += 1;
+        return () => {
+            openModals -= 1;
+            if (openModals === 0) document.body.style.overflow = overflowBefore;
+        };
     }, []);
     // Claim the Android hardware-back gesture for as long as this modal is
     // mounted, so Back NEVER falls through to the bridge's "go to home" / "exit

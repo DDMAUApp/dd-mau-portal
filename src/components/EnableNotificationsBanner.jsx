@@ -23,7 +23,9 @@
 // without the Notification API.
 
 import { useState, useEffect } from 'react';
-import { enableFcmPush, isSharedDeviceModeEnabled } from '../messaging';
+import { enableFcmPush, getPushPermission, isSharedDeviceModeEnabled } from '../messaging';
+import { usePushPermission } from '../data/usePushPermission';
+import { latestStaffData } from '../data/staffDoc';
 
 const DEVICE_ID_KEY = 'ddmau:fcmDeviceId';
 
@@ -54,10 +56,7 @@ export default function EnableNotificationsBanner({
     // subscribe to Notification.permission because the API doesn't emit
     // a change event; the tap handler explicitly re-reads after the
     // prompt resolves.
-    const [permission, setPermission] = useState(() => {
-        if (typeof Notification === 'undefined') return 'unsupported';
-        return Notification.permission;
-    });
+    const [permission, setPermission] = usePushPermission(staffName);
     const [busy, setBusy] = useState(false);
     const [err, setErr] = useState(null);
 
@@ -74,17 +73,6 @@ export default function EnableNotificationsBanner({
         return () => window.removeEventListener('ddmau:pushBound', onBound);
     }, [staffName]);
 
-    // Re-check permission whenever the staff name changes (sign-in /
-    // sign-out cycle). Also catches the case where the OS-level setting
-    // was changed in a different tab.
-    useEffect(() => {
-        if (typeof Notification === 'undefined') {
-            setPermission('unsupported');
-            return;
-        }
-        setPermission(Notification.permission);
-    }, [staffName]);
-
     // Hide on:
     //   • browsers / WebView wrappers without the Notification API
     //   • granted-AND-token-registered (the happy path — no banner needed)
@@ -92,7 +80,7 @@ export default function EnableNotificationsBanner({
     //     push, so nudging staff to enable it would be a dead end.
     if (isSharedDeviceModeEnabled()) return null;
     if (permission === 'unsupported') return null;
-    const hasToken = boundOverride || deviceHasToken(staffName, staffList);
+    const hasToken = boundOverride || deviceHasToken(staffName, latestStaffData()?.list || staffList);   // the prop misses token changes
     const needsRefresh = permission === 'granted' && !hasToken;
     if (permission === 'granted' && hasToken) return null;
 
@@ -109,7 +97,7 @@ export default function EnableNotificationsBanner({
             const result = await enableFcmPush(staffName, staffList, setStaffList);
             // Re-read OS permission state — requestPermission resolved
             // either way (granted / denied / dismissed).
-            setPermission(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+            setPermission(await getPushPermission());
             if (!result.ok) {
                 if (result.reason === 'permission-denied') {
                     setErr(tx(

@@ -115,6 +115,8 @@ try {
 const smsHelpers = require("./sms");
 const { chatPushGrouping } = require("./pushGrouping");
 const chatAudience = require("./chatAudience");
+const chatTranslate = require("./chatTranslate");
+const chatReminders = require("./chatReminders");
 const documentsLinkWatch = require("./documentsLinkWatch");
 const menuPrices = require("./menuPrices");
 const { safePushLink, clampText } = require("./pushSafety");
@@ -7118,8 +7120,24 @@ exports.onChatMessageCreated = onDocumentCreated(
 
         const mentions = Array.isArray(msg.mentions) ? msg.mentions : [];
         const chatLabel = chat.type === "dm" ? sender : (chat.name || "Chat");
-        const title = chat.type === "dm" ? sender : chatLabel;
-        const body = chat.type === "dm" ? preview : `${sender}: ${preview}`;
+        // 2026-12-19 chat reach audit — each person's alert in their own
+        // language, and "Important" (managers only, checked here too).
+        let roster = [];
+        try {
+            roster = ((await db.doc("config/staff").get()).data() || {}).list || [];
+        } catch (e) {
+            logger.warn(`onChatMessageCreated: roster read failed (${chatId}) — alerts go out untranslated:`, e?.message);
+        }
+        const personOf = new Map(roster.filter((s) => s && s.name).map((s) => [s.name, s]));
+        const important = msg.important === true && canMarkImportant(personOf.get(sender));
+        const sourceText = chatTranslate.translatableText(msg);
+        const inLang = await chatTextByLang({
+            msgRef: event.data.ref, msg, text: sourceText,
+            langs: [...new Set(recipients.map((n) => chatTranslate.langOf(personOf.get(n))).filter(Boolean))],
+            names: [...new Set([...mentions, ...members].flatMap((n) => [n, String(n).split(" ")[0]]))],
+        });
+        const mark = important ? "❗ " : "";
+        const title = mark + (chat.type === "dm" ? sender : chatLabel);
         const replyToAuthor = String(msg.replyTo?.senderName || "").trim();
         const replySnippet = String(msg.replyTo?.snippet || "").slice(0, 80);
 
@@ -7129,27 +7147,38 @@ exports.onChatMessageCreated = onDocumentCreated(
                 && replyToAuthor && to === replyToAuthor && replyToAuthor !== sender;
             const notifType = wasMentioned ? "chat_mention"
                 : isReplyTarget ? "chat_reply" : "chat_message";
-            const notifTitle = wasMentioned
-                ? `@${sender} → ${title}`
-                : isReplyTarget
-                    ? (chat.type === "dm" ? `↩ ${sender} replied` : `↩ ${sender} replied in ${chatLabel}`)
-                    : title;
-            const notifBody = isReplyTarget
-                ? (replySnippet
-                    ? `↩ "${replySnippet}"\n${sender}: ${preview.slice(0, 80)}`
-                    : `${sender}: ${preview.slice(0, 120)}`)
-                : body.slice(0, 140);
+            const textIn = (lang) => {
+                const pv = chatTranslate.previewFor(msg, lang, sourceText === null ? "" : (inLang[lang] || sourceText));
+                const es = lang === "es";
+                if (isReplyTarget) {
+                    const who = es ? "respondió" : "replied";
+                    return {
+                        title: mark + (chat.type === "dm" ? `↩ ${sender} ${who}` : `↩ ${sender} ${who} ${es ? "en" : "in"} ${chatLabel}`),
+                        body: replySnippet
+                            ? `↩ "${replySnippet}"\n${sender}: ${pv.slice(0, 80)}`
+                            : `${sender}: ${pv.slice(0, 120)}`,
+                    };
+                }
+                return {
+                    title: wasMentioned ? `@${sender} → ${title}` : title,
+                    body: (chat.type === "dm" ? pv : `${sender}: ${pv}`).slice(0, 140),
+                };
+            };
+            const en = textIn("en");
+            const es = textIn("es");
+            const mine = textIn(chatTranslate.langOf(personOf.get(to)));
             // Deterministic id + create(): a retry skips people already done.
             const notifId = `chatmsg_${messageId}_${to}`.replace(/\//g, "_").slice(0, 1400);
             try { await db.collection("notifications").doc(notifId).create({
                 forStaff: to,
                 type: notifType,
-                title: notifTitle,
-                body: notifBody.slice(0, 200),
-                titleEn: notifTitle,
-                titleEs: notifTitle,
-                bodyEn: notifBody.slice(0, 200),
-                bodyEs: notifBody.slice(0, 200),
+                title: mine.title,
+                body: mine.body.slice(0, 200),
+                titleEn: en.title,
+                titleEs: es.title,
+                bodyEn: en.body.slice(0, 200),
+                bodyEs: es.body.slice(0, 200),
+                ...(important ? { important: true } : {}),
                 link: "/chat",
                 deepLink: "chat",
                 chatId,                       // C4 — conversation-level tap routing
@@ -7174,6 +7203,117 @@ exports.onChatMessageCreated = onDocumentCreated(
             throw new Error(`fan-out incomplete: ${failed}/${recipients.length}`);
         } else {
             logger.info(`onChatMessageCreated: fanned out ${recipients.length} notifications (chat ${chatId}, type ${type})`);
+        }
+
+        // 3) Important → queue the one later reminder. Same id as the
+        // message + create(), so a retry never queues it twice.
+        if (important) {
+            try {
+                await db.collection("chat_reminders").doc(messageId).create({
+                    chatId, messageId, sender, status: "pending",
+                    messageAt: msg.createdAt || FieldValue.serverTimestamp(),
+                    createdAt: FieldValue.serverTimestamp(),
+                });
+            } catch (e) {
+                if (!(e?.code === 6 || /already exists/i.test(e?.message || ""))) throw e;
+            }
+        }
+    },
+);
+
+// Managers, owners, or someone an admin allowed to post announcements —
+// the same people the app shows the Important switch to.
+function canMarkImportant(person) {
+    return !!person && (chatAudience.matchesAudience(person, "managers") || person.canPostAnnouncements === true);
+}
+
+// { en?, es? } — only the languages that needed a translation. Saves them on
+// the message (same fields the Translate button uses) so nobody pays twice.
+const translateChatHtml = chatTranslate.googleTranslator(GoogleAuth);
+async function chatTextByLang({ msgRef, msg, text, langs, names }) {
+    if (!text || text.length > 5000) return {};
+    const r = await chatTranslate.translateFor({
+        text, langs, names, translate: translateChatHtml,
+        known: msg.translations || {}, knownSource: msg.sourceLang || null,
+    });
+    if (r.error) logger.warn(`chat alert translation failed (${msgRef.path}) — sending the original text:`, r.error);
+    if ((msg.type || "text") === "text" && (r.source || Object.keys(r.byLang).length)) {
+        try {
+            await db.runTransaction(async (tx) => {
+                const cur = (await tx.get(msgRef)).data();
+                if (!cur || cur.text !== text) return;   // edited or deleted meanwhile
+                const patch = {};
+                if (!cur.sourceLang && r.source) patch.sourceLang = r.source;
+                for (const [l, v] of Object.entries(r.byLang)) if (!(cur.translations || {})[l]) patch[`translations.${l}`] = v;
+                if (Object.keys(patch).length) tx.update(msgRef, patch);
+            });
+        } catch (e) {
+            logger.warn(`chat alert translation not saved (${msgRef.path}):`, e?.message);
+        }
+    }
+    return r.byLang;
+}
+
+// ── Second alert for Important messages (2026-12-19) ────────────────
+// Every 15 min: an Important message that is 3+ hours old alerts the people
+// who still haven't opened the chat — once, 9 AM–9 PM Central only.
+exports.remindImportantChats = onSchedule(
+    { schedule: "*/15 * * * *", timeZone: "America/Chicago", region: "us-central1", maxInstances: 1 },
+    async () => {
+        const jobs = await db.collection("chat_reminders").where("status", "==", "pending").limit(100).get();
+        if (jobs.empty) return;
+        const now = new Date();
+        let roster = null;
+        for (const j of jobs.docs) {
+            const job = j.data();
+            const step = chatReminders.reminderStep(job, now);
+            if (step === "wait") continue;
+            try {
+                const done = (status, extra = {}) => j.ref.update({ status, finishedAt: FieldValue.serverTimestamp(), ...extra });
+                if (step === "expire") { await done("expired"); continue; }
+                const chatRef = db.doc(`chats/${job.chatId}`);
+                const [cs, ms] = await Promise.all([chatRef.get(), chatRef.collection("messages").doc(job.messageId).get()]);
+                const chat = cs.data();
+                const msg = ms.data();
+                if (!chat || chat.deletedAt || !msg || msg.deleted || msg.deletedAt) { await done("cancelled"); continue; }
+                if (!roster) roster = ((await db.doc("config/staff").get()).data() || {}).list || [];
+                // The queue entry alone is not proof: check the message itself.
+                if (msg.important !== true || !canMarkImportant(roster.find((s) => s && s.name === msg.senderName))) { await done("cancelled"); continue; }
+                const unread = chatReminders.whoHasNotRead({ chat, msg, roster });
+                const label = chat.type === "dm" ? "" : (chat.name || "Chat");
+                const original = chatTranslate.translatableText(msg);
+                const textIn = (lang) => {
+                    const es = lang === "es";
+                    const words = original === null ? "" : ((msg.translations || {})[lang] || original);
+                    return {
+                        title: (es ? "❗ Mensaje importante sin leer" : "❗ Important message not read yet") + (label ? ` · ${label}` : ""),
+                        body: `${msg.senderName}: ${chatTranslate.previewFor(msg, lang, words)}`.slice(0, 200),
+                    };
+                };
+                const en = textIn("en");
+                const es = textIn("es");
+                for (const to of unread) {
+                    const mine = textIn(chatTranslate.langOf(roster.find((s) => s && s.name === to)));
+                    const id = `chatremind_${job.messageId}_${to}`.replace(/\//g, "_").slice(0, 1400);
+                    try {
+                        await db.collection("notifications").doc(id).create({
+                            forStaff: to, type: "chat_nudge", title: mine.title, body: mine.body,
+                            titleEn: en.title, titleEs: es.title, bodyEn: en.body, bodyEs: es.body,
+                            link: "/chat", deepLink: "chat", chatId: job.chatId,
+                            tag: `chat_nudge:${job.chatId}:${job.messageId}:${to}`,
+                            priority: "high", forceDeliver: true, read: false,
+                            createdBy: msg.senderName || "system", createdAt: FieldValue.serverTimestamp(),
+                        });
+                    } catch (e) {
+                        if (!(e?.code === 6 || /already exists/i.test(e?.message || ""))) throw e;
+                    }
+                }
+                await done("sent", { reminded: unread.length });
+                logger.info(`remindImportantChats: ${unread.length} reminded (chat ${job.chatId}, msg ${job.messageId})`);
+            } catch (e) {
+                // Left pending: the next run finishes it, skipping people already alerted.
+                logger.error(`remindImportantChats failed (msg ${job.messageId}) — will retry:`, e);
+            }
         }
     },
 );

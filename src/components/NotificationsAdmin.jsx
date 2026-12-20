@@ -29,6 +29,7 @@ import { isAdminId } from '../data/staff';
 // 2026-05-27 Batch F — Apple-HIG page header. Visual only.
 import { Bell } from 'lucide-react';
 import { PageHeader } from '../v2/PageShell';
+import AlertsStatusList from './AlertsStatusList';
 import {
     NOTIFICATION_CATEGORIES,
     NOTIFICATION_TYPES,
@@ -79,6 +80,8 @@ export default function NotificationsAdmin({
                     'Elige quién recibe cada tipo de notificación. Toca un tipo para expandir. Chat y cambios personales de horario siempre se envían (bloqueado).',
                 )}
             />
+
+            <AlertsStatusList language={language} staffName={staffName} canText />
 
             <input
                 type="search"

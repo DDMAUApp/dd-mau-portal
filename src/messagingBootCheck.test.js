@@ -6,6 +6,8 @@ let native = null; // null = web, else 'ios' | 'android'
 let token = 'T1';
 let serverDoc = null;
 let commitError = null;
+let phonePerm = 'granted';
+const asked = vi.fn();
 const listeners = [];
 
 const runTransaction = vi.fn(async (_db, body) => {
@@ -44,7 +46,8 @@ vi.mock('@capacitor/core', () => ({
 }));
 vi.mock('@capacitor/push-notifications', () => ({
     PushNotifications: {
-        requestPermissions: async () => ({ receive: 'granted' }),
+        checkPermissions: async () => ({ receive: phonePerm }),
+        requestPermissions: async () => { asked(); return { receive: 'granted' }; },
         register: async () => {},
         addListener: async (name, cb) => {
             if (name === 'registration') setTimeout(() => cb({ value: token }), 0);
@@ -127,6 +130,31 @@ describe('flag off, never delivered, or test mode: exactly today', () => {
         await m.enableFcmPush('Ana', [], null, { bootCheck: true });
         expect(ana().fcmTokens.map((t) => t.token)).toEqual(['T2']);
         expect(serverDoc.rev).toBe(8);
+    });
+});
+
+// 2026-12-19: our "required for work" screen shows before the phone's one-time Allow box.
+describe('automatic calls never open the Allow box on a phone that was not asked yet', () => {
+    const setUa = (ua) => Object.defineProperty(navigator, 'userAgent', { value: ua, configurable: true });
+    const call = async (ua, perm, opts) => {
+        native = 'ios'; setUa(ua); phonePerm = perm; asked.mockClear();
+        const m = await load();
+        return m.enableFcmPush('Ana', [], null, opts);
+    };
+    const auto = { bootCheck: true, noPrompt: true };
+    it('never asked: stops, saves nothing', async () => {
+        expect(await call('iPhone', 'prompt', auto)).toEqual({ ok: false, reason: 'not-asked-yet' });
+        expect(asked).not.toHaveBeenCalled(); expect(runTransaction).not.toHaveBeenCalled();
+    });
+    it('the button asks, and the phone gets connected', async () => {
+        expect((await call('iPhone', 'prompt', {})).persisted).toBe(true);
+        expect(asked).toHaveBeenCalledTimes(1);
+    });
+    it('already allowed: connects by itself as before', async () => {
+        expect((await call('iPhone', 'granted', auto)).persisted).toBe(true);
+    });
+    it('a tablet asks right away as before (it never sees our screen)', async () => {
+        await call('Macintosh', 'prompt', auto); expect(asked).toHaveBeenCalledTimes(1);
     });
 });
 

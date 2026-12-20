@@ -9,6 +9,7 @@ import { startTestActivityLog, recordTestPage } from './data/testActivity';
 import { noteStaffSnapshot, nextStaffRev, latestStaffData } from './data/staffDoc';
 import { deviceTokenMissing, SELF_HEAL_MIN_GAP_MS } from './data/pushSelfHeal';
 import { DEVICE_ID_KEY } from './data/deviceId';
+import { resetAlertsScreen } from './data/pushStatus';
 import { rosterGateOpen, signInStampedRecently, markSignInStamped, SKIP_NO_CHANGE_FLAG } from './data/noChangeSaves';
 import { getReliabilityFlag } from './data/reliabilityFlags';
 import { toast } from './toast';
@@ -154,6 +155,7 @@ const InstallSplash = lazy(() => import('./components/InstallSplash'));
 const RequiredTaskFlow = lazy(() => import('./components/RequiredTaskFlow'));
 // 2026-10-17 — "new lesson" pop-up after sign-in for assigned training.
 const TrainingAssignmentPopup = lazy(() => import('./components/TrainingAssignmentPopup'));
+const AlertsOffScreen = lazy(() => import('./components/AlertsOffScreen'));
 // 2026-11-17 — copies saves stuck on this device to /rescued_writes (pendingRescue.js).
 import { startPendingRescue } from './data/pendingRescue';
 const MenuDisplay = lazy(() => import('./components/MenuDisplay'));
@@ -1422,6 +1424,20 @@ export default function App() {
     const pushAttemptedForRef = useRef(null);
     // Flag skipNoChangeTx: boot saves wait for the real roster. Always true with the flag off.
     const rosterGate = rosterGateOpen(staffListReady);
+    // Turned on AFTER the launch registration ended (AlertsOffScreen's button,
+    // self-heal): run the effect below again so the in-app bell works now, not
+    // only after the next launch.
+    const [lateBind, setLateBind] = useState(0);
+    useEffect(() => {
+        const onBound = (e) => {
+            if (!staffName || e?.detail?.staffName !== staffName) return;
+            if (pushAttemptedForRef.current !== staffName || pushRegisteredForRef.current === staffName) return;
+            pushRegisteredForRef.current = staffName;
+            setLateBind((n) => n + 1);
+        };
+        window.addEventListener('ddmau:pushBound', onBound);
+        return () => window.removeEventListener('ddmau:pushBound', onBound);
+    }, [staffName]);
     useEffect(() => {
         if (!rosterGate) return;
         if (!staffName || !Array.isArray(staffList) || staffList.length === 0) return;
@@ -1431,7 +1447,7 @@ export default function App() {
             try {
                 let registered = pushRegisteredForRef.current === staffName;
                 if (!registered) {
-                    const result = await enableFcmPush(staffName, staffList, setStaffList, { bootCheck: true });
+                    const result = await enableFcmPush(staffName, staffList, setStaffList, { bootCheck: true, noPrompt: true });
                     if (cancelled) return;
                     // 2026-07-09 regression sweep: only latch the once-per-
                     // user guard when the token BINDING actually persisted
@@ -1509,7 +1525,7 @@ export default function App() {
         // failure during a user switch the PREVIOUS user's push binding
         // stayed live all session. Every shape-hash-passing emit now retries;
         // pushRegisteredForRef keeps the happy path to one registration.
-    }, [staffName, staffList, rosterGate]);
+    }, [staffName, staffList, rosterGate, lateBind]);
 
     // ── Push self-heal (2026-12-09) ─────────────────────────────────────
     // Andrew: staff "have to log out and exit app" to get chat notifications
@@ -1527,6 +1543,7 @@ export default function App() {
             // this launch's first registration.
             pushRegisteredForRef.current = null;
             pushAttemptedForRef.current = null;
+            resetAlertsScreen();   // the next login is asked again
             return;
         }
         let stopped = false;
@@ -1553,7 +1570,7 @@ export default function App() {
             lastTry = Date.now();
             busy = true;
             try {
-                const r = await enableFcmPush(staffName, undefined, undefined);
+                const r = await enableFcmPush(staffName, undefined, undefined, { noPrompt: true });
                 if (!stopped && r?.ok && r.persisted !== false) pushRegisteredForRef.current = staffName;
                 console.log('[push] self-heal re-register:', r?.ok ? (r.persisted === false ? 'not saved' : 'ok') : r?.reason);
             } catch (e) {
@@ -2977,6 +2994,7 @@ export default function App() {
                 />
                 <Suspense fallback={null}>
                     <TrainingAssignmentPopup language={language} staffName={staffName} />
+                    {staffListReady && !TEST_MODE && <AlertsOffScreen key={staffName} language={language} staffName={staffName} />}
                 </Suspense>
                 {/* 2026-05-27 — Andrew: "the bug report at the bottom
                     right of the home page need to be deleted. lets
