@@ -3597,12 +3597,11 @@ export const MODULES = [
                                     itemEs: "Buffalo Sweet Chili Tofu",
                                     v: {
                                         treenut: "◐",
-                                        wheat: "◐",
                                         soy: "●"
                                     },
                                     vegan: "✓",
-                                    notesEn: "Tofu = soy. The buffalo sauce has NO milk — vegan. It may contain wheat — confirm with the kitchen before calling it gluten-free.",
-                                    notesEs: "Tofu = soya. La salsa Buffalo NO lleva leche — vegano. Puede tener trigo — confirma con cocina antes de decir que es sin gluten."
+                                    notesEn: "Tofu = soy. The buffalo sauce has NO milk — vegan. NO wheat in the sauce — gluten friendly. Fried in the shared fryer, so tell the guest.",
+                                    notesEs: "Tofu = soya. La salsa Buffalo NO lleva leche — vegano. La salsa NO lleva trigo — apto sin gluten. Se fríe en la freidora compartida, así que avísale al cliente."
                                 },
                                 {
                                     itemEn: "Sweet Potato Waffle Fries",

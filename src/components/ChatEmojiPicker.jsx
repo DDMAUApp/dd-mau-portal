@@ -19,7 +19,7 @@
 // — a JSON array, most-recent-first, capped at 16. We dedupe on
 // insert and trim to the cap.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 const STORAGE_KEY = 'ddmau:chat:emoji:recent';
 const RECENT_CAP = 16;
@@ -85,6 +85,64 @@ const CATEGORIES = [
             '🔵', '🟢', '🟡', '🟠', '🔴', '🟣', '⚫', '⚪',
         ],
     },
+    {
+        key: 'faces',
+        en: '😀 Faces',
+        es: '😀 Caras',
+        emojis: [
+            '😀', '😃', '😄', '😁', '😆', '🤣', '🙂', '🙃',
+            '😉', '😇', '🥰', '😘', '😋', '😛', '😜', '🤪',
+            '🤗', '🤭', '🤫', '🤐', '😐', '😑', '😶', '😏',
+            '😒', '🙄', '😬', '😌', '😔', '😪', '😴', '🥱',
+            '🤯', '🥵', '🥶', '😵', '😕', '😟', '🙁', '😯',
+            '😳', '😨', '😰', '😥', '😭', '😱', '😖', '😩',
+            '😤', '😠', '🤬', '😈', '💀', '🤡', '👻', '🤖',
+        ],
+    },
+    {
+        key: 'people',
+        en: '🙋 People & hands',
+        es: '🙋 Personas y manos',
+        emojis: [
+            '🙋', '🙆', '🙅', '🤷', '🤦', '🙇', '💆', '🏃',
+            '🚶', '🧍', '🕺', '💃', '👯', '🧑‍🤝‍🧑', '👪', '👶',
+            '👆', '👇', '👈', '👉', '☝️', '✋', '🤚', '🖐️',
+            '🖖', '🤙', '💅', '✍️', '🤳', '👀', '👂', '🧠',
+        ],
+    },
+    {
+        key: 'hearts',
+        en: '❤️ Hearts & fun',
+        es: '❤️ Corazones',
+        emojis: [
+            '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍',
+            '💕', '💖', '💗', '💓', '💔', '❣️', '💘', '💝',
+            '🎂', '🍰', '🧁', '🎁', '🎈', '🎊', '🏆', '🥇',
+            '⭐', '🌟', '💫', '☀️', '🌈', '❄️', '⛄', '🎄',
+        ],
+    },
+    {
+        key: 'animals',
+        en: '🐶 Animals & nature',
+        es: '🐶 Animales',
+        emojis: [
+            '🐶', '🐱', '🐭', '🐰', '🦊', '🐻', '🐼', '🐨',
+            '🐯', '🦁', '🐮', '🐷', '🐸', '🐵', '🐔', '🐧',
+            '🐝', '🦋', '🐢', '🐍', '🐙', '🐬', '🐳', '🦄',
+            '🌸', '🌹', '🌻', '🌴', '🌵', '🍀', '🍁', '🌙',
+        ],
+    },
+    {
+        key: 'things',
+        en: '🚗 Travel & things',
+        es: '🚗 Viajes y cosas',
+        emojis: [
+            '🚗', '🚕', '🚙', '🚚', '🚲', '✈️', '🏠', '🏢',
+            '📱', '💻', '🖨️', '📷', '🎵', '🎧', '📺', '🔋',
+            '🔑', '🔒', '🔓', '✂️', '📎', '📌', '🗑️', '💬',
+            '⚽', '🏀', '🏈', '⚾', '🎮', '🎲', '🎯', '🏖️',
+        ],
+    },
 ];
 
 export default function ChatEmojiPicker({
@@ -94,7 +152,14 @@ export default function ChatEmojiPicker({
     const tx = (en, es) => (isEs ? es : en);
 
     const [recent, setRecent] = useState(() => loadRecent());
-    const [tab, setTab] = useState(recent.length > 0 ? 'recent' : 'reactions');
+    // Recent is fixed for the life of the picker: re-sorting it on every
+    // tap would shift the list under the user's finger. Picks still save
+    // to disk right away and show next time the picker opens.
+    const [shownRecent] = useState(() => loadRecent());
+    const [tab, setTab] = useState(shownRecent.length > 0 ? 'recent' : 'reactions');
+    const scrollRef = useRef(null);
+    const sectionRefs = useRef({});
+    const tabRefs = useRef({});
 
     // Persist recent on every change. The mutation happens in handlePick
     // — this just mirrors it to disk.
@@ -115,11 +180,44 @@ export default function ChatEmojiPicker({
         if (!keepOpen) onClose?.();
     }
 
-    const activeEmojis = useMemo(() => {
-        if (tab === 'recent') return recent;
-        const cat = CATEGORIES.find(c => c.key === tab);
-        return cat ? cat.emojis : [];
-    }, [tab, recent]);
+    // Every group in one list that scrolls (Andrew 2026-12-21: "the
+    // emojis are not scrollable"). Before, a tab showed one group that
+    // always fit in the box, so there was nothing to scroll.
+    const sections = useMemo(() => {
+        const list = CATEGORIES.map(c => ({ key: c.key, label: isEs ? c.es : c.en, emojis: c.emojis }));
+        if (shownRecent.length > 0) list.unshift({ key: 'recent', label: tx('🕐 Recent', '🕐 Reciente'), emojis: shownRecent });
+        return list;
+    }, [isEs, shownRecent]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Tap a group name → scroll the list to that group.
+    function jumpTo(key) {
+        const box = scrollRef.current, sec = sectionRefs.current[key];
+        setTab(key);
+        if (box && sec) box.scrollTo({ top: sec.offsetTop, behavior: 'smooth' });
+    }
+
+    // While scrolling, light up the group you're looking at.
+    function onScroll() {
+        const box = scrollRef.current;
+        if (!box) return;
+        let cur = sections[0]?.key;
+        for (const sec of sections) {
+            const el = sectionRefs.current[sec.key];
+            if (el && el.offsetTop <= box.scrollTop + 8) cur = sec.key;
+        }
+        if (box.scrollTop + box.clientHeight >= box.scrollHeight - 2) cur = sections[sections.length - 1]?.key;
+        if (cur && cur !== tab) setTab(cur);
+    }
+
+    // Keep the lit-up group name visible in the sideways tab row.
+    useEffect(() => {
+        const t = tabRefs.current[tab];
+        const row = t?.parentElement;
+        if (!t || !row) return;
+        const left = t.offsetLeft - row.offsetLeft, right = left + t.offsetWidth;
+        if (left < row.scrollLeft) row.scrollTo({ left: Math.max(0, left - 8), behavior: 'smooth' });
+        else if (right > row.scrollLeft + row.clientWidth) row.scrollTo({ left: right - row.clientWidth + 8, behavior: 'smooth' });
+    }, [tab]);
 
     return (
         <>
@@ -133,19 +231,13 @@ export default function ChatEmojiPicker({
                 style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
                 {/* Header: category tabs (scrollable) + close */}
                 <div className="flex items-center gap-1 px-2 py-2 border-b border-dd-line overflow-x-auto scrollbar-thin">
-                    {recent.length > 0 && (
+                    {sections.map(sec => (
                         <TabButton
-                            label={tx('🕐 Recent', '🕐 Reciente')}
-                            active={tab === 'recent'}
-                            onClick={() => setTab('recent')}
-                        />
-                    )}
-                    {CATEGORIES.map(c => (
-                        <TabButton
-                            key={c.key}
-                            label={isEs ? c.es : c.en}
-                            active={tab === c.key}
-                            onClick={() => setTab(c.key)}
+                            key={sec.key}
+                            buttonRef={(el) => { tabRefs.current[sec.key] = el; }}
+                            label={sec.label}
+                            active={tab === sec.key}
+                            onClick={() => jumpTo(sec.key)}
                         />
                     ))}
                     <div className="flex-1" />
@@ -157,42 +249,40 @@ export default function ChatEmojiPicker({
                         ✕
                     </button>
                 </div>
-                {/* Emoji grid — large tap targets (44px min) for thumb
-                    accuracy on phones. Wraps naturally; the panel
-                    height caps at 280px so it never eats the whole
-                    screen — overflow scrolls. */}
-                <div className="px-2 py-2 max-h-[280px] overflow-y-auto"
-                     style={{ overscrollBehavior: 'contain' }}>
-                    {activeEmojis.length === 0 ? (
-                        <div className="py-8 text-center text-xs text-dd-text-2">
-                            {tab === 'recent'
-                                ? tx('Pick an emoji to start the recent list.',
-                                     'Elige un emoji para comenzar la lista reciente.')
-                                : tx('No emojis here.', 'Sin emojis aquí.')}
-                        </div>
-                    ) : (
-                        <div className="grid grid-cols-8 gap-1">
-                            {activeEmojis.map((e, i) => (
-                                <button
-                                    key={`${e}_${i}`}
-                                    onClick={() => handlePick(e)}
-                                    className="aspect-square flex items-center justify-center text-2xl rounded-lg hover:bg-dd-bg active:scale-110 transition"
-                                    aria-label={e}
-                                >
-                                    {e}
-                                </button>
-                            ))}
-                        </div>
-                    )}
+                {/* Emoji list — every group, one after another, scrolls up
+                    and down with a finger. Large tap targets (8 across).
+                    Height is capped so the chat stays visible above it. */}
+                <div ref={scrollRef} onScroll={onScroll}
+                     className="relative px-2 pb-2 overflow-y-auto"
+                     style={{ maxHeight: 'min(320px, 45vh)', overscrollBehavior: 'contain', touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+                     data-testid="emoji-scroll">
+                    {sections.map(sec => (
+                        <section key={sec.key} ref={(el) => { sectionRefs.current[sec.key] = el; }} aria-label={sec.label}>
+                            <h3 className="sticky top-0 z-[1] bg-white pt-2 pb-1 text-[11px] font-bold text-dd-text-2">{sec.label}</h3>
+                            <div className="grid grid-cols-8 gap-1">
+                                {sec.emojis.map((e, i) => (
+                                    <button
+                                        key={`${sec.key}_${e}_${i}`}
+                                        onClick={() => handlePick(e)}
+                                        className="aspect-square flex items-center justify-center text-2xl rounded-lg hover:bg-dd-bg active:scale-110 transition"
+                                        aria-label={e}
+                                    >
+                                        {e}
+                                    </button>
+                                ))}
+                            </div>
+                        </section>
+                    ))}
                 </div>
             </div>
         </>
     );
 }
 
-function TabButton({ label, active, onClick }) {
+function TabButton({ label, active, onClick, buttonRef }) {
     return (
         <button
+            ref={buttonRef}
             onClick={onClick}
             className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${active
                 ? 'bg-dd-green text-white'
