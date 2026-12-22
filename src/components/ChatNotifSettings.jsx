@@ -27,6 +27,7 @@ import { toast } from '../toast';
 import EnableNotificationsBanner from './EnableNotificationsBanner';
 import ModalPortal from './ModalPortal';
 import AlertsStatusList from './AlertsStatusList';
+import PushMissesCard from './PushMissesCard';
 import { canPostAnnouncements } from '../data/chatPermissions';
 import { isAdminId, isManagerRoleTitle } from '../data/staff';
 
@@ -137,7 +138,10 @@ export default function ChatNotifSettings({
                     />
 
                     {canPostAnnouncements(viewer, isAdminId(viewer?.id), isManagerRoleTitle(viewer?.role)) && (
-                        <AlertsStatusList language={language} staffName={staffName} startOpen={false} />
+                        <>
+                            <AlertsStatusList language={language} staffName={staffName} startOpen={false} />
+                            <PushMissesCard language={language} />
+                        </>
                     )}
 
                     {/* Master push toggle */}

@@ -66,6 +66,7 @@ export const NOTIFICATION_TYPES = [
     { id: 'task_completed', category: 'ownTasks', en: 'A task you were on is done',  es: 'Tarea que te asignaron hecha',  lockedOn: true },
     { id: 'required_ack',   category: 'ownTasks', en: 'You need to acknowledge something', es: 'Necesitas confirmar algo',lockedOn: true },
     { id: 'announcement',   category: 'ownTasks', en: 'Reminder to ack announcement',es: 'Recordatorio de anuncio',       lockedOn: true },
+    { id: 'device_borrowed', category: 'ownTasks', en: 'Someone signed in on your phone/iPad', es: 'Alguien entró en tu teléfono/iPad', lockedOn: true },
 
     // ── OPT-OUT-ABLE — broadcasts ─────────────────────────────────
     { id: 'urgent_announcement',  category: 'broadcasts', en: 'Urgent announcement',       es: 'Anuncio urgente',          lockedOn: false },

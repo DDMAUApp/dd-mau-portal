@@ -31,7 +31,7 @@ import { doc, setDoc, runTransaction, onSnapshot } from "firebase/firestore";
 import { nextStaffRev, latestStaffData } from "./data/staffDoc";
 import { getReliabilityFlag } from "./data/reliabilityFlags";
 import { deviceForm } from "./data/pushStatus";
-import { planTokenBinding, notePushOutcome, SKIP_NO_CHANGE_FLAG } from "./data/noChangeSaves";
+import { planTokenBinding, notePushOutcome, SKIP_NO_CHANGE_FLAG, deviceOwner } from "./data/noChangeSaves";
 import app, { db } from "./firebase";
 import { Capacitor } from "@capacitor/core";
 
@@ -276,10 +276,12 @@ function notifyPushBound(staffName) {
 // setOutcome tells the caller where the body got to: 'wrote' | 'already-bound' |
 // 'skipped' (doc missing or person not on the roster). A transaction can succeed
 // without saving anything, so callers must not treat that as bound (2026-08-25).
-async function runTokenTransaction({ staffName, token, deviceId, platform, tokenKind, tag }, setOutcome, isStale) {
+async function runTokenTransaction({ staffName, token, deviceId, platform, tokenKind, tag, claim }, setOutcome, isStale) {
     await runTransaction(db, async (tx) => {
         setOutcome('skipped'); // reset: retries re-run the body
         if (isStale?.()) return; // that person signed out or switched while this waited
+        // Turned into a store iPad while this waited (Admin switch): never bind.
+        if (isSharedDeviceModeEnabled()) return;
         const ref = doc(db, "config", "staff");
         const snap = await tx.get(ref);
         if (!snap.exists()) {
@@ -287,9 +289,14 @@ async function runTokenTransaction({ staffName, token, deviceId, platform, token
             return;
         }
         const liveList = (snap.data() || {}).list || [];
-        const plan = planTokenBinding(liveList, staffName, token, deviceId, platform, tokenKind, Date.now());
+        const plan = planTokenBinding(liveList, staffName, token, deviceId, platform, tokenKind, Date.now(), { claim: claim === true });
         if (!plan.found) {
             console.warn(`${tag} ${staffName} not found in live staff list, skipping write`);
+            return;
+        }
+        // Someone else's phone/iPad: leave it with them (see deviceOwner).
+        if (plan.ownedBy) {
+            setOutcome('owned-by-other', plan.ownedBy);
             return;
         }
         // Nothing to write: no pointless snapshot fan-out to every listener. A
@@ -331,8 +338,8 @@ function closeOpenChecks() { [..._openChecks].forEach((release) => release()); }
 // server disagrees with runs the transaction then, so a stale cache can only delay
 // a binding, not lose it. The usual case is a token pruned while the app was closed.
 function checkAlreadyBound(args, epoch) {
-    const { staffName, token, deviceId, platform, tokenKind, tag } = args;
-    const isBound = (data) => planTokenBinding((data || {}).list, staffName, token, deviceId, platform, tokenKind, Date.now()).alreadyBound;
+    const { staffName, token, deviceId, platform, tokenKind, tag, claim } = args;
+    const isBound = (data) => planTokenBinding((data || {}).list, staffName, token, deviceId, platform, tokenKind, Date.now(), { claim: claim === true }).alreadyBound;
     return new Promise((resolve) => {
         let stop = null;
         let serverData = null;
@@ -366,11 +373,16 @@ function checkAlreadyBound(args, epoch) {
             try { bound = !!serverData && isBound(serverData); } catch { bound = false; }
             if (bound) { notePushOutcome('cache-confirmed'); return; }
             let outcome = 'skipped';
+            let owner = null;
             try {
-                await runTokenTransaction(args, (o) => { outcome = o; }, () => epoch !== _bindEpoch);
+                await runTokenTransaction(args, (o, extra) => { outcome = o; owner = o === 'owned-by-other' ? extra : null; }, () => epoch !== _bindEpoch);
+                if (outcome === 'owned-by-other') {
+                    recordPushResult({ ok: false, reason: 'owned-by-other', owner }, staffName);
+                    try { window.dispatchEvent(new CustomEvent('ddmau:deviceOwnedByOther', { detail: { staffName, owner } })); } catch { /* non-browser */ }
+                }
                 if (outcome === 'wrote') _tokensTouchedThisPage = true;
                 notePushOutcome(`late-rebind:${outcome}`);
-                if (outcome !== 'skipped') notifyPushBound(staffName);
+                if (outcome !== 'skipped' && outcome !== 'owned-by-other') notifyPushBound(staffName);
             } catch (e) {
                 notePushOutcome('late-rebind:error');
                 console.warn(`${tag} rebind after server check failed:`, e?.message);
@@ -419,7 +431,7 @@ async function bindTokenToStaff(args, setOutcome, bootCheck) {
     }
     let last = 'skipped';
     try {
-        await runTokenTransaction(args, (o) => { last = o; setOutcome(o); });
+        await runTokenTransaction(args, (o, extra) => { last = o; setOutcome(o, extra); });
         if (counting) notePushOutcome(`tx:${last}`);
     } catch (e) {
         if (counting) notePushOutcome('tx:error');
@@ -430,6 +442,14 @@ async function bindTokenToStaff(args, setOutcome, bootCheck) {
     }
 }
 
+// Resolve with `fallback` if `promise` hasn't settled in `ms`.
+const PERMISSION_CHECK_MS = 8000;
+const PERMISSION_PROMPT_MS = 120000;   // a person may sit on the Allow box
+function withTimeout(promise, ms, fallback) {
+    let t;
+    return Promise.race([promise, new Promise((r) => { t = setTimeout(() => r(fallback), ms); })]).finally(() => clearTimeout(t));
+}
+
 // 2026-12-19 — this device's REAL notification setting, without prompting:
 // 'granted' | 'denied' | 'default' (never asked) | 'unsupported'.
 // The phone app has no browser `Notification` object, so every reminder that
@@ -437,9 +457,14 @@ async function bindTokenToStaff(args, setOutcome, bootCheck) {
 export async function getPushPermission() {
     if (!isCapacitorNative()) return typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
     try {
-        const plugin = await loadNativePushPlugin();
-        if (!plugin?.checkPermissions) return 'unsupported';
-        const r = (await plugin.checkPermissions())?.receive;
+        // 2026-12-22: capped. A check that never answered used to stall the
+        // alerts screen, its status report AND sign-in registration for good.
+        const r = await withTimeout((async () => {
+            const plugin = await loadNativePushPlugin();
+            if (!plugin?.checkPermissions) return 'unsupported';
+            return (await plugin.checkPermissions())?.receive;
+        })(), PERMISSION_CHECK_MS, 'timeout');
+        if (r === 'unsupported' || r === 'timeout') return r;
         return r === 'granted' || r === 'denied' ? r : 'default';
     } catch (e) {
         console.warn('[push] checkPermissions failed:', e?.message);
@@ -509,17 +534,20 @@ async function enableNativePush(staffName, staffList, setStaffList, opts = {}) {
     // can't be changed. So the app's automatic calls pass noPrompt: on a
     // phone that was never asked they stop here, and AlertsOffScreen's button
     // asks. Tablets never see that screen, so they still ask right away.
-    if (opts.noPrompt && deviceForm() === 'phone' && (await getPushPermission()) === 'default') {
-        return { ok: false, reason: 'not-asked-yet' };
+    if (opts.noPrompt && deviceForm() === 'phone') {
+        const before = await getPushPermission();
+        if (before === 'default') return { ok: false, reason: 'not-asked-yet' };
+        if (before === 'timeout') return { ok: false, reason: 'permission-check-timeout' };
     }
     try {
         console.log('[push][native] step 2: requestPermissions');
-        permResult = await plugin.requestPermissions();
+        permResult = await withTimeout(plugin.requestPermissions(), PERMISSION_PROMPT_MS, { receive: 'timeout' });
         console.log('[push][native] step 2 result:', JSON.stringify(permResult));
     } catch (e) {
         console.warn("[push][native] requestPermissions THREW:", e?.message, e?.stack);
         return { ok: false, reason: "permission-error" };
     }
+    if (permResult?.receive === 'timeout') return { ok: false, reason: 'permission-timeout' };
     if (permResult?.receive !== "granted") {
         return { ok: false, reason: "permission-denied" };
     }
@@ -552,6 +580,22 @@ async function enableNativePush(staffName, staffList, setStaffList, opts = {}) {
         } catch (e) {
             console.warn("[push][native] createChannel failed (non-fatal):", e?.message);
         }
+    }
+
+    // 1c) Someone else's phone/iPad (see deviceOwner): stop before
+    //     registering, so a borrowed device doesn't re-register and run a
+    //     transaction on every roster change. Uses the roster on hand; the
+    //     transaction below re-checks against the server when it does run.
+    if (staffName && !opts.claim) {
+        try {
+            let cached = null;
+            try { cached = localStorage.getItem(LAST_PUSH_TOKEN_KEY); } catch { cached = null; }
+            const owner = deviceOwner((latestStaffData() || {}).list, staffName, cached, getOrCreateDeviceId(), Capacitor.getPlatform());
+            if (owner) {
+                try { window.dispatchEvent(new CustomEvent('ddmau:deviceOwnedByOther', { detail: { staffName, owner } })); } catch { /* non-browser */ }
+                return { ok: false, reason: 'owned-by-other', owner };
+            }
+        } catch { /* unsure: register as before */ }
     }
 
     // 2) Register with APNs (iOS) or FCM (Android) and wait for
@@ -594,9 +638,16 @@ async function enableNativePush(staffName, staffList, setStaffList, opts = {}) {
         // "succeed" without persisting anything — callers must not latch
         // those as bound (2026-08-25).
         let persistOutcome = 'skipped';
+        let owner = null;
         try {
-            await bindTokenToStaff({ staffName, token, deviceId, platform, tokenKind, tag: '[push][native]' },
-                (o) => { persistOutcome = o; }, opts.bootCheck);
+            await bindTokenToStaff({ staffName, token, deviceId, platform, tokenKind, tag: '[push][native]', claim: opts.claim === true },
+                (o, extra) => { persistOutcome = o; owner = o === 'owned-by-other' ? extra : null; }, opts.bootCheck);
+            if (persistOutcome === 'owned-by-other') {
+                // Borrowed device: the owner keeps it. App shows "This iPad
+                // gets <owner>'s alerts" with a "This is mine now" button.
+                try { window.dispatchEvent(new CustomEvent('ddmau:deviceOwnedByOther', { detail: { staffName, owner } })); } catch { /* non-browser */ }
+                return { ok: false, reason: 'owned-by-other', owner, platform };
+            }
             // 2026-07-27: no post-commit setStaffList mirror here — App's
             // /config/staff onSnapshot delivers the committed write through
             // its shape-hash dedupe (fcmTokens excluded). UI that reads
@@ -669,7 +720,31 @@ async function getMessagingSafely() {
  *   Allow box on a phone that hasn't been asked (AlertsOffScreen does that).
  * @returns {Promise<{ok: boolean, reason?: string, token?: string}>}
  */
+// 2026-12-22: the last result is kept on the device so the device report
+// (deviceRegistry.js) can say WHY a phone isn't connected.
+export const LAST_PUSH_RESULT_KEY = 'ddmau:lastPushResult';
+export function readLastPushResult() {
+    try { return JSON.parse(localStorage.getItem(LAST_PUSH_RESULT_KEY) || 'null'); } catch { return null; }
+}
 export async function enableFcmPush(staffName, staffList, setStaffList, opts = {}) {
+    let r;
+    try {
+        r = await enableFcmPushInner(staffName, staffList, setStaffList, opts);
+    } catch (e) {
+        r = { ok: false, reason: 'threw', error: e?.message };
+        recordPushResult(r, staffName);
+        throw e;
+    }
+    recordPushResult(r, staffName);
+    return r;
+}
+function recordPushResult(r, staffName) {
+    try {
+        const reason = r?.ok ? (r.persisted === false ? (r.reason || 'not-saved') : 'connected') : (r?.reason || 'unknown');
+        localStorage.setItem(LAST_PUSH_RESULT_KEY, JSON.stringify({ reason, owner: r?.owner || null, staffName: staffName || null, at: Date.now() }));
+    } catch { /* private mode */ }
+}
+async function enableFcmPushInner(staffName, staffList, setStaffList, opts = {}) {
     // Explicit shared-iPad mode (see setSharedDeviceMode): this device
     // must NEVER hold a push token — the counter iPad chiming with one
     // staffer's personal notifications is the whole problem. Checked
@@ -1033,14 +1108,30 @@ export async function onPushTapNavigate(handler) {
 // only by holding the same secret button again (or app reinstall).
 const SHARED_MODE_KEY = 'ddmau:sharedDeviceMode';
 
+// 2026-12-22 (Laura's iPhone): shared mode is for STORE iPads only. On a
+// phone it can't be turned on, and a phone that already has it (the old
+// hidden 10-second hold worked anywhere) gets it switched off here, so the
+// phone connects for alerts again at the next sign-in.
+export function isPhoneApp() {
+    try { return isCapacitorNative() && deviceForm() === 'phone'; } catch { return false; }
+}
 export function isSharedDeviceModeEnabled() {
-    try { return localStorage.getItem(SHARED_MODE_KEY) === '1'; } catch { return false; }
+    try {
+        if (localStorage.getItem(SHARED_MODE_KEY) !== '1') return false;
+        if (isPhoneApp()) {
+            localStorage.removeItem(SHARED_MODE_KEY);
+            console.warn('[shared] shared mode was on for a phone; turned off');
+            return false;
+        }
+        return true;
+    } catch { return false; }
 }
 
 // Toggle the mode. On enable, purge this device's push token for the
 // currently signed-in staff so notifications stop immediately (not
 // just at the next relock).
 export async function setSharedDeviceMode(on, staffName) {
+    if (on && isPhoneApp()) return { ok: false, reason: 'phone' };
     try {
         if (on) localStorage.setItem(SHARED_MODE_KEY, '1');
         else localStorage.removeItem(SHARED_MODE_KEY);
@@ -1053,6 +1144,7 @@ export async function setSharedDeviceMode(on, staffName) {
     if (on && staffName) {
         try { await disableFcmPush(staffName); } catch { /* best-effort purge */ }
     }
+    return { ok: true };
 }
 
 export function isSharedDevice() {

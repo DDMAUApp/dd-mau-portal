@@ -188,6 +188,47 @@ async function isOnShiftNow(staffName) {
 }
 
 // ── 1. Push every notification doc to its recipient's FCM tokens ──────────
+// ── Didn't-reach tally (2026-12-22, notifications deep dive) ─────────
+// One small doc per day, /push_misses/{YYYY-MM-DD} (Central time), so the
+// "Didn't reach" card in Admin → Notifications reads 7 docs instead of every
+// notification. byStaff[name] = { count, no_device, failed, types:{type:n},
+// lastAt }. Important chats and schedule changes also land in `items` so a
+// manager can see exactly what someone missed. Never stores message text.
+const PUSH_MISS_ITEM_TYPES = new Set([
+    "shift_added", "shift_deleted", "shift_reassigned", "shift_date_changed", "shift_time_changed",
+    "schedule_change_today", "urgent_announcement", "weather_closure",
+]);
+async function recordPushMiss(notif, forStaff, status, id) {
+    try {
+        if (!forStaff) return;
+        const now = Date.now();
+        const day = new Date(now).toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+        const type = String(notif.type || "other").replace(/[^A-Za-z0-9_]/g, "_").slice(0, 60) || "other";
+        const update = {
+            day,
+            updatedAt: FieldValue.serverTimestamp(),
+            byStaff: { [forStaff]: {
+                count: FieldValue.increment(1),
+                [status]: FieldValue.increment(1),
+                types: { [type]: FieldValue.increment(1) },
+                lastAt: now,
+            } },
+        };
+        const isChat = /^chat_/.test(type);
+        if (notif.important === true || PUSH_MISS_ITEM_TYPES.has(type)) {
+            update.items = FieldValue.arrayUnion({
+                name: forStaff, type, status, at: now, id: String(id || ""),
+                important: notif.important === true,
+                // Who/what only — never the message itself.
+                label: isChat ? String(notif.createdBy || "") : String(notif.titleEn || notif.title || "").slice(0, 80),
+            });
+        }
+        await db.doc(`push_misses/${day}`).set(update, { merge: true });
+    } catch (e) {
+        logger.warn("push miss tally failed (non-fatal):", e?.message);
+    }
+}
+
 exports.dispatchNotification = onDocumentCreated(
     // 2026-06-02 audit fix: cap maxInstances at 10. Without a cap a burst
     // of /notifications writes (mass-fanout, scheduled-pump catch-up) can
@@ -232,6 +273,7 @@ exports.dispatchNotification = onDocumentCreated(
             // 2026-12-09 push audit — leave a record on the notification so
             // "who didn't get it?" can be answered from the data.
             try { await snap.ref.update({ push: { status: me ? "no_device" : "not_on_roster", at: FieldValue.serverTimestamp() } }); } catch { /* best-effort */ }
+            if (me) await recordPushMiss(notif, forStaff, "no_device", event.params.id);
             return;
         }
 
@@ -297,6 +339,8 @@ exports.dispatchNotification = onDocumentCreated(
             "task_handoff", "task_reminder", "task_comment",
             "task_message", "task_completed",
             "required_ack", "announcement",
+            // 2026-12-22 — someone signed in on your phone/iPad
+            "device_borrowed",
             // production critical-error alerts — locked on so the
             // owners can't accidentally mute them via the per-staff
             // matrix. The audience is already restricted to owners
@@ -939,6 +983,7 @@ exports.dispatchNotification = onDocumentCreated(
             }
         }
         // 2026-12-09 push audit — delivery record on the notification.
+        if ((fcmResult.successCount + apnsOk) === 0) await recordPushMiss(notif, forStaff, "failed", event.params.id);
         try {
             await snap.ref.update({ push: {
                 status: (fcmResult.successCount + apnsOk) > 0 ? "sent" : "failed",

@@ -118,15 +118,29 @@ describe('planTokenBinding', () => {
 
     it('native entries carry platform and token kind', () => {
         expect(plan([person('Ana')], 'Ana', 'T1', DEV, 'ios', 'apns_raw').nextTokens[0])
-            .toEqual({ token: 'T1', lastSeen: NOW, deviceId: DEV, platform: 'ios', tokenKind: 'apns_raw' });
+            .toEqual({ token: 'T1', lastSeen: NOW, deviceId: DEV, platform: 'ios', tokenKind: 'apns_raw', owned: true });
         expect(plan([person('Ana')], 'Ana', 'T1', DEV, 'android', 'fcm').nextTokens[0])
-            .toEqual({ token: 'T1', lastSeen: NOW, deviceId: DEV, platform: 'android', tokenKind: 'fcm' });
+            .toEqual({ token: 'T1', lastSeen: NOW, deviceId: DEV, platform: 'android', tokenKind: 'fcm', owned: true });
     });
 
     it('native and web agree on bound: entries are matched by token', () => {
-        const list = [person('Ana', [entry('T1', DEV, { platform: 'ios', tokenKind: 'apns_raw' })])];
+        const list = [person('Ana', [entry('T1', DEV, { platform: 'ios', tokenKind: 'apns_raw', owned: true })])];
         expect(plan(list, 'Ana', 'T1', DEV, 'ios', 'apns_raw').alreadyBound).toBe(true);
         expect(plan(list, 'Ana', 'T1', DEV).alreadyBound).toBe(true);
+    });
+
+    it('2026-12-22: my phone saved before owners existed is rewritten once, marked mine', () => {
+        const list = [person('Ana', [entry('T1', DEV, { platform: 'ios', tokenKind: 'apns_raw' })])];
+        const r = plan(list, 'Ana', 'T1', DEV, 'ios', 'apns_raw');
+        expect(r.alreadyBound).toBe(false);
+        expect(r.nextTokens[0].owned).toBe(true);
+    });
+
+    it('2026-12-22: an unmarked entry on someone else does not protect it (old wrong links still heal)', () => {
+        const list = [person('Mgr', [entry('T1', DEV, { platform: 'ios', tokenKind: 'apns_raw' })]), person('Ana')];
+        const r = plan(list, 'Ana', 'T1', DEV, 'ios', 'apns_raw');
+        expect(r.ownedBy).toBeUndefined();
+        expect(r.nextList[0].fcmTokens).toEqual([]);
     });
 
     it('is pure: input untouched, same answer twice, and other records keep their identity', () => {

@@ -26,7 +26,7 @@ const OUTCOMES_KEY = 'ddmau:pushOutcomes';
  * Throws on the same malformed rosters the transaction bodies did. A caller
  * checking before a transaction treats that as doubt.
  */
-export function planTokenBinding(list, staffName, token, deviceId, platform, tokenKind, now = Date.now()) {
+export function planTokenBinding(list, staffName, token, deviceId, platform, tokenKind, now = Date.now(), opts = {}) {
     const liveList = list || [];
     const meIdx = liveList.findIndex((s) => s.name === staffName);
     if (meIdx === -1) {
@@ -34,6 +34,18 @@ export function planTokenBinding(list, staffName, token, deviceId, platform, tok
     }
     const me = liveList[meIdx];
     const existing = Array.isArray(me.fcmTokens) ? me.fcmTokens : [];
+
+    // 2026-12-22 (Laura's iPad): a phone or iPad in the app belongs to the
+    // person it's connected to. Someone else signing in on it borrows it: the
+    // owner keeps their alerts there and the borrower gets none on it, unless
+    // they say it's theirs now (opts.claim). An owner who left or hasn't
+    // signed in for 30 days doesn't hold on to it.
+    if (!opts.claim) {
+        const owner = deviceOwner(liveList, staffName, token, deviceId, platform, now);
+        if (owner) {
+            return { found: true, alreadyBound: false, ownedBy: owner, nextList: null, nextTokens: null, sweepCount: 0 };
+        }
+    }
     // Dedup on two axes. Same deviceId: one entry per physical browser, so this
     // replaces the old token after a rotation. Same token string: keeps legacy
     // entries with no deviceId from piling up. A legacy entry that matches neither
@@ -48,8 +60,11 @@ export function planTokenBinding(list, staffName, token, deviceId, platform, tok
         seenTokens.add(t.token);
         dedup.push(t);
     }
+    // owned: written by an app that knows about owners (2026-12-22). Only these
+    // entries protect a device from a borrower: older entries may already sit
+    // on the wrong person, and the old "last sign-in wins" fixes those.
     const entry = platform
-        ? { token, lastSeen: now, deviceId, platform, tokenKind }
+        ? { token, lastSeen: now, deviceId, platform, tokenKind, owned: true }
         : { token, lastSeen: now, deviceId };
     const nextTokens = [entry, ...dedup].slice(0, MAX_TOKENS_PER_STAFF);
 
@@ -74,9 +89,37 @@ export function planTokenBinding(list, staffName, token, deviceId, platform, tok
         return s;
     });
 
-    const myOwnSame = existing.length === nextTokens.length &&
+    // My entry for this device from before owners existed: rewrite it once so
+    // it's marked mine (one save per person and device after the update).
+    const mineUnmarked = !!platform && existing.some((t) => t && t.token === token && t.deviceId === deviceId && t.owned !== true);
+    const myOwnSame = !mineUnmarked && existing.length === nextTokens.length &&
         existing.every((t, i) => t.token === nextTokens[i].token);
     return { found: true, alreadyBound: myOwnSame && sweepCount === 0, nextList, nextTokens, sweepCount };
+}
+
+export const DEVICE_OWNER_ACTIVE_MS = 30 * 86400000;
+const isAppToken = (t) => !!(t && (t.platform === 'ios' || t.platform === 'android'));
+
+/**
+ * Whose phone or iPad this is, when it's someone else's: the name of the one
+ * other active person it's connected to, else null. Only for the phone app
+ * (browsers keep the old "last sign-in wins"). Null when it's already on my
+ * own record too, or on more than one other record (nobody clearly owns it).
+ */
+export function deviceOwner(list, staffName, token, deviceId, platform, now = Date.now()) {
+    if (platform !== 'ios' && platform !== 'android') return null;
+    const holds = (t) => !!(t && t.token && ((deviceId && t.deviceId === deviceId) || t.token === token));
+    const holders = (list || []).filter((s) => s && Array.isArray(s.fcmTokens) && s.fcmTokens.some(holds));
+    if (holders.some((s) => s.name === staffName)) return null;
+    const active = holders.filter((s) => {
+        if (s.archived || s.active === false) return false;
+        const entry = s.fcmTokens.find(holds);
+        if (!isAppToken(entry) || entry.owned !== true) return false;
+        const ms = (v) => (v && typeof v.toMillis === 'function' ? v.toMillis() : Number(v) || 0);
+        const seen = Math.max(ms(s.lastSignInAt), ms(entry.lastSeen));
+        return now - seen < DEVICE_OWNER_ACTIVE_MS;
+    });
+    return active.length === 1 ? active[0].name : null;
 }
 
 /**

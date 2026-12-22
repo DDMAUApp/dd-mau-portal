@@ -28,7 +28,7 @@ import { useEffect, useMemo, useState, lazy, Suspense } from 'react';
 import { db } from '../firebase';
 import { collection, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
 import { canViewLabor, canViewClockedIn } from '../data/staff';
-import { isSharedDeviceModeEnabled, setSharedDeviceMode } from '../messaging';
+import { isSharedDeviceModeEnabled, setSharedDeviceMode, isPhoneApp } from '../messaging';
 import useSecretHold from '../data/useSecretHold';
 import { toast } from '../toast';
 import { getLaborStatus, getLaborStatusHint } from '../data/labor';
@@ -234,14 +234,29 @@ export default function MobileHome({
     // localStorage across app restarts; while ON this device never
     // registers for push (see setSharedDeviceMode in messaging.js).
     const [sharedMode, setSharedModeUi] = useState(() => isSharedDeviceModeEnabled());
-    const sharedHold = useSecretHold(() => {
+    // Switched from Admin (deviceRegistry) while this screen is up.
+    useEffect(() => {
+        const on = (e) => setSharedModeUi(!!e?.detail?.on);
+        window.addEventListener('ddmau:sharedModeChanged', on);
+        return () => window.removeEventListener('ddmau:sharedModeChanged', on);
+    }, []);
+    // 2026-12-22: phones can't be store iPads, and turning it on asks first.
+    const sharedHold = useSecretHold(async () => {
         const next = !isSharedDeviceModeEnabled();
-        setSharedDeviceMode(next, staffName);
+        if (next && isPhoneApp()) {
+            toast(tx('Store iPad mode is only for store iPads, not phones.', 'El modo iPad de tienda es solo para iPads de la tienda, no teléfonos.'));
+            return;
+        }
+        if (next && !window.confirm(tx(
+            'Make this a store iPad?\n\nNobody will get personal alerts on it, and it signs people out when idle. Only do this on an iPad the whole team shares.',
+            '¿Hacer de este un iPad de la tienda?\n\nNadie recibirá avisos personales en él y cierra la sesión cuando no se usa. Hazlo solo en un iPad que comparte todo el equipo.'))) return;
+        const r = await setSharedDeviceMode(next, staffName);
+        if (r && r.ok === false) return;
         setSharedModeUi(next);
         try { navigator.vibrate?.(200); } catch { /* no haptics on iOS web */ }
         toast(next
-            ? tx('🖥️ Shared iPad mode ON — this device will not get notifications', '🖥️ Modo iPad compartido ACTIVADO — este dispositivo no recibirá notificaciones')
-            : tx('Shared iPad mode OFF — sign out and back in to re-enable notifications', 'Modo iPad compartido DESACTIVADO — cierra sesión y vuelve a entrar para reactivar notificaciones'));
+            ? tx('🖥️ Store iPad mode ON — this device will not get notifications', '🖥️ Modo iPad de tienda ACTIVADO — este dispositivo no recibirá notificaciones')
+            : tx('Store iPad mode OFF — sign out and back in to re-enable notifications', 'Modo iPad de tienda DESACTIVADO — cierra sesión y vuelve a entrar para reactivar notificaciones'));
     }, 10000);
 
     // ── Derived ────────────────────────────────────────────────────────
@@ -403,7 +418,7 @@ export default function MobileHome({
                 {sharedMode && (
                     <span className="inline-flex items-center gap-1 mt-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-dd-bg border border-dd-line text-dd-text-2">
                         <Monitor size={11} strokeWidth={2.5} aria-hidden="true" />
-                        {tx('Shared iPad · notifications off · keeping printer ready', 'iPad compartido · sin notificaciones · manteniendo impresora lista')}
+                        {tx('Store iPad · no personal alerts · keeping printer ready', 'iPad de tienda · sin avisos personales · manteniendo impresora lista')}
                     </span>
                 )}
             </header>

@@ -391,7 +391,7 @@ describe('native', () => {
     it('flag on and already bound: skips, and the result keeps its native fields', async () => {
         flagsOn();
         native = 'ios';
-        serverDoc = roster(person('Ana', [entry('T1', DEV, { platform: 'ios', tokenKind: 'apns_raw' })]));
+        serverDoc = roster(person('Ana', [entry('T1', DEV, { platform: 'ios', tokenKind: 'apns_raw', owned: true })]));
         const m = await load();
         const { p, listener } = await startBoot(m);
         listener.next(serverSnap(serverDoc));

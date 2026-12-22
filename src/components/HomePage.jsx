@@ -4,7 +4,7 @@ import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { notifyAdmins } from '../data/notify';
 import { t } from '../data/translations';
 import InstallAppButton from './InstallAppButton';
-import { isSharedDeviceModeEnabled, setSharedDeviceMode, purgeDeviceTokensAllStaff } from '../messaging';
+import { isSharedDeviceModeEnabled, setSharedDeviceMode, purgeDeviceTokensAllStaff, isPhoneApp } from '../messaging';
 import useSecretHold from '../data/useSecretHold';
 import { getReliabilityFlag } from '../data/reliabilityFlags';
 import { serverPinCheck, rosterHasPins, localMatches, verifyPin } from '../data/pinAuth';
@@ -80,6 +80,12 @@ export default function HomePage({ onSelectStaff, language, staffList, staffList
     }, 10000);
     const toggleSharedMode = () => {
         const next = !isSharedDeviceModeEnabled();
+        // 2026-12-22: phones can't be store iPads.
+        if (next && isPhoneApp()) {
+            setError(language === 'es' ? 'El modo iPad de tienda es solo para iPads de la tienda, no teléfonos.' : 'Store iPad mode is only for store iPads, not phones.');
+            setSharedSheetOpen(false);
+            return;
+        }
         setSharedDeviceMode(next);
         setSharedOn(next);
         // Turning ON from the lock screen: sweep EVERY staff's tokens for

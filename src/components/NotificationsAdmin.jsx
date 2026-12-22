@@ -30,6 +30,8 @@ import { isAdminId } from '../data/staff';
 import { Bell } from 'lucide-react';
 import { PageHeader } from '../v2/PageShell';
 import AlertsStatusList from './AlertsStatusList';
+import PushMissesCard from './PushMissesCard';
+import DevicesList from './DevicesList';
 import {
     NOTIFICATION_CATEGORIES,
     NOTIFICATION_TYPES,
@@ -82,6 +84,8 @@ export default function NotificationsAdmin({
             />
 
             <AlertsStatusList language={language} staffName={staffName} canText />
+            <PushMissesCard language={language} />
+            <DevicesList language={language} staffName={staffName} />
 
             <input
                 type="search"

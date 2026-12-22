@@ -10,7 +10,7 @@ import { noteStaffSnapshot, nextStaffRev, latestStaffData } from './data/staffDo
 import { deviceTokenMissing, SELF_HEAL_MIN_GAP_MS } from './data/pushSelfHeal';
 import { DEVICE_ID_KEY } from './data/deviceId';
 import { resetAlertsScreen } from './data/pushStatus';
-import { rosterGateOpen, signInStampedRecently, markSignInStamped, SKIP_NO_CHANGE_FLAG } from './data/noChangeSaves';
+import { rosterGateOpen, signInStampedRecently, markSignInStamped, SKIP_NO_CHANGE_FLAG, deviceOwner } from './data/noChangeSaves';
 import { getReliabilityFlag } from './data/reliabilityFlags';
 import { toast } from './toast';
 import { enableFcmPush, disableFcmPush, onForegroundMessage, onPushTapNavigate, isSharedDevice, isSharedDeviceModeEnabled, LAST_PUSH_TOKEN_KEY } from './messaging';
@@ -156,6 +156,7 @@ const RequiredTaskFlow = lazy(() => import('./components/RequiredTaskFlow'));
 // 2026-10-17 — "new lesson" pop-up after sign-in for assigned training.
 const TrainingAssignmentPopup = lazy(() => import('./components/TrainingAssignmentPopup'));
 const AlertsOffScreen = lazy(() => import('./components/AlertsOffScreen'));
+const DeviceOwnerBanner = lazy(() => import('./components/DeviceOwnerBanner'));
 // 2026-11-17 — copies saves stuck on this device to /rescued_writes (pendingRescue.js).
 import { startPendingRescue } from './data/pendingRescue';
 const MenuDisplay = lazy(() => import('./components/MenuDisplay'));
@@ -1566,6 +1567,13 @@ export default function App() {
             // (an old entry) but this session never confirmed it: retry too.
             const unconfirmed = pushRegisteredForRef.current !== staffName;
             if (!unconfirmed && !deviceTokenMissing(latestStaffData(), staffName, deviceId, currentToken)) return;
+            // 2026-12-22: borrowing someone else's phone/iPad — it stays theirs,
+            // nothing to re-register (DeviceOwnerBanner offers "it's mine now").
+            try {
+                let plat = 'web';
+                try { plat = window.Capacitor?.getPlatform?.() || 'web'; } catch { plat = 'web'; }
+                if (deviceOwner((latestStaffData() || {}).list, staffName, currentToken, deviceId, plat)) return;
+            } catch { /* unsure: try as before */ }
             if (Date.now() - lastTry < SELF_HEAL_MIN_GAP_MS) return;
             lastTry = Date.now();
             busy = true;
@@ -1600,6 +1608,29 @@ export default function App() {
             window.removeEventListener('ddmau:pushTokenChanged', onRoster);
             window.removeEventListener('ddmau:resume', onResume);
             document.removeEventListener('visibilitychange', onVis);
+        };
+    }, [staffName]);
+    // 2026-12-22 — device report for Admin → Notifications → Phones and iPads,
+    // and where an Admin store-iPad switch gets picked up. Runs on the login
+    // screen too (store iPads sit there). Throttled inside reportDevice.
+    useEffect(() => {
+        let stopped = false;
+        let t = null;
+        const go = (ms) => { clearTimeout(t); t = setTimeout(() => { if (!stopped) import('./data/deviceRegistry').then((m) => m.reportDevice(staffName)).catch(() => {}); }, ms); };
+        go(staffName ? 15000 : 4000);   // after sign-in registration has had its go
+        const onVis = () => { if (document.visibilityState === 'visible') go(3000); };
+        const onPush = () => go(1500);
+        document.addEventListener('visibilitychange', onVis);
+        window.addEventListener('ddmau:resume', onVis);
+        window.addEventListener('ddmau:pushBound', onPush);
+        window.addEventListener('ddmau:deviceOwnedByOther', onPush);
+        return () => {
+            stopped = true;
+            clearTimeout(t);
+            document.removeEventListener('visibilitychange', onVis);
+            window.removeEventListener('ddmau:resume', onVis);
+            window.removeEventListener('ddmau:pushBound', onPush);
+            window.removeEventListener('ddmau:deviceOwnedByOther', onPush);
         };
     }, [staffName]);
     // Load staff list from Firestore.
@@ -2995,6 +3026,7 @@ export default function App() {
                 <Suspense fallback={null}>
                     <TrainingAssignmentPopup language={language} staffName={staffName} />
                     {staffListReady && !TEST_MODE && <AlertsOffScreen key={staffName} language={language} staffName={staffName} />}
+                    {staffListReady && !TEST_MODE && <DeviceOwnerBanner key={`own-${staffName}`} language={language} staffName={staffName} />}
                 </Suspense>
                 {/* 2026-05-27 — Andrew: "the bug report at the bottom
                     right of the home page need to be deleted. lets
