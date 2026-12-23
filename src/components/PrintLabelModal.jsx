@@ -39,11 +39,22 @@ import {
     prefetchPdfLib,
     getCachedPrinterConfig,
     pendingPrintCount,
+    isItemPrintPending,
     resolveLabelFormatForKind,
     prepDateFromPick,
     prepDateWithTime,
 } from '../data/labelPrinting';
 import { subscribeLabelFormat, getCachedLabelFormat, DEFAULT_LABEL_FORMAT } from '../data/labelFormat';
+import { stickerKey, getRememberedCopies, rememberCopies } from '../data/stickerPrefs';
+import { printErrorToHuman } from '../data/printErrors';
+
+// MM/DD/YY — the plain date sticker's name (same format the Stickers page
+// button shows). Follows the prep date, so changing the date never prints
+// two different dates on one sticker (2026-12-22).
+function fmtStickerDate(d) {
+    const x = d instanceof Date && !isNaN(d) ? d : new Date();
+    return `${String(x.getMonth() + 1).padStart(2, '0')}/${String(x.getDate()).padStart(2, '0')}/${String(x.getFullYear()).slice(-2)}`;
+}
 
 // Props:
 //   recipe       — recipe-shaped object (titleEn, titleEs, allergens,
@@ -58,6 +69,8 @@ import { subscribeLabelFormat, getCachedLabelFormat, DEFAULT_LABEL_FORMAT } from
 //   staffName    — viewer name, stamped onto "By: ..."
 //   language     — 'en' | 'es' for the bilingual label content.
 //   onClose      — close callback.
+//   onPrinted    — optional; called with the exact print arguments once a
+//                  print is sent (the Stickers page uses it for 🔁 Print again).
 export default function PrintLabelModal({
     recipe,
     editable = false,
@@ -66,6 +79,7 @@ export default function PrintLabelModal({
     language = 'en',
     source = 'recipe',  // 'recipe' | 'datestickers' | 'operations'
     onClose,
+    onPrinted,
 }) {
     const isEs = language === 'es';
     const tx = (en, es) => (isEs ? es : en);
@@ -113,7 +127,11 @@ export default function PrintLabelModal({
     // Andrew 2026-05-20 — "and then how many copies we want to print".
     // Prep labels can print N at once, stitched into one envelope so
     // the printer batches them as one job (no round-trips per copy).
-    const [copies, setCopies] = useState(1);
+    // 2026-12-22: opens on the copy count last used for THIS sticker on
+    // this device (the thing that's always printed 5× opens on 5×).
+    // The plain date sticker's name changes daily — one shared key for it.
+    const copiesKey = recipe?.dateOnly ? stickerKey('base', '__date__') : stickerKey(recipe?.kind, recipe?.titleEn);
+    const [copies, setCopies] = useState(() => getRememberedCopies(copiesKey) || 1);
     // Slot — HARDCODED to kitchen (2026-07-22 audit M6). The kitchen/office
     // selector was removed from the UI, but this state still seeded from the
     // old localStorage value — a device that ever picked 'office' silently
@@ -149,6 +167,10 @@ export default function PrintLabelModal({
     const [editAllergens, setEditAllergens] = useState(
         Array.isArray(recipe?.allergens) ? recipe.allergens : []
     );
+    // 2026-12-22: a sticker picked from the list already has its name —
+    // the name/allergen editor folds behind "✏️ Edit" so the screen is
+    // just use-by, copies, Print. Blank (custom) stickers open it.
+    const [identityOpen, setIdentityOpen] = useState(!recipe?.titleEn);
     // useCallback — handed to the memo'd EditableIdentity section, so
     // a fresh arrow per render would defeat its bail-out.
     const toggleAllergen = useCallback((code) => {
@@ -189,6 +211,14 @@ export default function PrintLabelModal({
         const n = new Date();
         return prepDate.getFullYear() === n.getFullYear() && prepDate.getMonth() === n.getMonth() && prepDate.getDate() === n.getDate();
     })();
+    // Plain date sticker: its NAME is the date, so it follows the prep date.
+    const isDateOnly = !!recipe?.dateOnly;
+    const prepDay = fmtStickerDate(prepDate);
+    useEffect(() => {
+        if (!isDateOnly) return;
+        setEditTitle(prepDay);
+        setEditTitleEs(prepDay);
+    }, [isDateOnly, prepDay]);
 
     // The recipe-shaped object we feed downstream. In editable mode
     // we synthesize it from local state so the preview + the final
@@ -214,6 +244,8 @@ export default function PrintLabelModal({
             // preview nor the print ever showed it (showItemDesc kinds).
             ...(recipe?.descEn ? { descEn: recipe.descEn } : {}),
             ...(recipe?.descEs ? { descEs: recipe.descEs } : {}),
+            ...(recipe?.dateOnly ? { dateOnly: true } : {}),
+            ...(recipe?.noUseBy ? { noUseBy: true } : {}),
         }
         : recipe
     ), [editable, editTitle, editTitleEs, editAllergens, recipe, isEs]);
@@ -330,7 +362,7 @@ export default function PrintLabelModal({
         desc: effectiveRecipe?.descEn || effectiveRecipe?.desc || '',
         // Per-kind override (sanitizers etc.) — same resolution the print
         // path applies, so the preview stays WYSIWYG.
-        format: resolveLabelFormatForKind(labelFormat, effectiveRecipe?.kind),
+        format: resolveLabelFormatForKind(labelFormat, effectiveRecipe?.kind, effectiveRecipe),
         paperWidthMm: printer?.paperWidthMm,
         leftOffsetMm: printer?.leftOffsetMm,
     }), [effectiveRecipe, prepDate, shelfLifeDays, lifeUnit, shelfLifeHours, thawed, staffName, location, language, notes, labelFormat, printer?.paperWidthMm, printer?.leftOffsetMm]);
@@ -390,16 +422,21 @@ export default function PrintLabelModal({
         // BOTH batches came out and it looked like a double-print. Make
         // the second tap an informed choice; never auto-drop the queued
         // job (two batches on purpose is legitimate).
-        if (pendingPrintCount() > 0) {
+        // 2026-12-22: only ask when THIS sticker is still in the line (a
+        // true accidental double-tap). A different sticker just lines up
+        // behind — the phone sends one job at a time, in order.
+        const waitingAhead = pendingPrintCount();
+        if (waitingAhead > 0 && isItemPrintPending(effectiveRecipe?.titleEn)) {
             const printToo = window.confirm(tx(
-                'The last print is still being sent to the printer. Print this one too?',
-                'La impresión anterior todavía se está enviando. ¿Imprimir esta también?',
+                'This sticker is still printing. Print it again?',
+                'Esta etiqueta todavía se está imprimiendo. ¿Imprimirla otra vez?',
             ));
             if (!printToo) return;
         }
+        rememberCopies(copiesKey, copies);
         cancelledRef.current = false;
         setPrinting(true);
-        const printPromise = printPrepLabel({
+        const printArgs = {
             location,
             slot,
             recipe: effectiveRecipe,
@@ -413,9 +450,17 @@ export default function PrintLabelModal({
             copies,
             source,
             prepDate,
-            shouldAbort: () => cancelledRef.current,
             useBrother: printOnBrother && !!printer?.brotherIp,
+        };
+        const printPromise = printPrepLabel({
+            ...printArgs,
+            shouldAbort: () => cancelledRef.current,
         }).catch((e) => ({ ok: false, error: e?.message || 'print_failed' }));
+        // Bookkeeping ("Print again", "Printed most") only for prints that
+        // actually went through — not cancelled / failed ones.
+        printPromise.then((res) => {
+            if (res?.ok) { try { onPrinted?.(printArgs); } catch { /* caller's bookkeeping only */ } }
+        });
         // ── OPTIMISTIC HAND-OFF (2026-07-23) ───────────────────────────
         // Andrew: "it could have just printed and the next print still
         // takes some time." The wait wasn't warm-up — ePOS only REPLIES
@@ -434,7 +479,9 @@ export default function PrintLabelModal({
             new Promise((r) => setTimeout(() => r({ pending: true }), GRACE_MS)),
         ]);
         if (first.pending) {
-            toast(tx('🖨 Printing…', '🖨 Imprimiendo…'), { kind: 'info' });
+            toast(waitingAhead > 0
+                ? tx('🖨 In line — prints right after the one before', '🖨 En fila — se imprime después de la anterior')
+                : tx('🖨 Printing…', '🖨 Imprimiendo…'), { kind: 'info' });
             onClose?.();   // plain close — NOT cancelAndClose; the job must keep going
             printPromise.then((res) => {
                 if (res.ok || res.error === 'cancelled') return;
@@ -481,7 +528,27 @@ export default function PrintLabelModal({
                         Lets a receiver / cook print a date label for any
                         item without needing a recipe entry. Title becomes
                         an input; allergens become tappable chips. */}
-                    {editable && (
+                    {editable && !identityOpen && (
+                        <div className="flex items-center gap-2 pb-3 border-b border-dd-line">
+                            <div className="flex-1 min-w-0">
+                                <div className="text-lg font-black text-dd-text leading-tight break-words">
+                                    {isEs ? (editTitleEs || editTitle) : editTitle}
+                                </div>
+                                {editAllergens.length > 0 && (
+                                    <div className="text-[11px] text-dd-text-2 mt-0.5">
+                                        ⚠ {editAllergens.join(', ')}
+                                    </div>
+                                )}
+                            </div>
+                            {!isDateOnly && (
+                                <button type="button" onClick={() => setIdentityOpen(true)}
+                                    className="flex-shrink-0 px-2.5 py-1.5 rounded-lg bg-dd-bg border border-dd-line text-[12px] font-bold text-dd-text-2 hover:bg-dd-line">
+                                    ✏️ {tx('Edit', 'Editar')}
+                                </button>
+                            )}
+                        </div>
+                    )}
+                    {editable && identityOpen && (
                         <EditableIdentity
                             editTitle={editTitle}
                             editTitleEs={editTitleEs}
@@ -495,8 +562,10 @@ export default function PrintLabelModal({
                         />
                     )}
 
-                    {/* Shelf life — quick chips + step buttons + days/hours unit */}
-                    <ShelfLifeSection
+                    {/* Shelf life — quick chips + step buttons + days/hours unit.
+                        Hidden for clockless status flags (USE FIRST…): they
+                        print no use-by at all. */}
+                    {!effectiveRecipe?.noUseBy && <ShelfLifeSection
                         shelfLifeDays={shelfLifeDays}
                         setShelfLifeDays={setShelfLifeDaysByUser}
                         defaultDays={defaultDays}
@@ -509,7 +578,7 @@ export default function PrintLabelModal({
                         thawed={thawed}
                         pickThawed={pickThawed}
                         isEs={isEs}
-                    />
+                    />}
 
                     {/* Notes (optional) */}
                     <NotesField notes={notes} setNotes={setNotes} isEs={isEs} />
@@ -667,9 +736,20 @@ export default function PrintLabelModal({
                 {/* Footer */}
                 <div className="border-t border-dd-line p-3 flex gap-2 flex-shrink-0 safe-bottom">
                     <button onClick={cancelAndClose}
-                        className="flex-1 py-2.5 rounded-lg bg-white border border-dd-line text-dd-text font-bold hover:bg-dd-bg">
+                        className="px-3 py-2.5 rounded-lg bg-white border border-dd-line text-dd-text font-bold hover:bg-dd-bg">
                         {tx('Cancel', 'Cancelar')}
                     </button>
+                    {/* Copies right beside Print (2026-12-22) — no scrolling
+                        up to change the count. */}
+                    <div className="flex items-center rounded-lg border border-dd-line bg-white flex-shrink-0" aria-label={tx('Copies', 'Copias')}>
+                        <button type="button" onClick={() => setCopies(c => Math.max(1, c - 1))}
+                            aria-label={tx('One fewer copy', 'Una copia menos')}
+                            className="w-9 h-full text-lg font-black text-dd-text hover:bg-dd-bg rounded-l-lg active:scale-95">−</button>
+                        <span className="min-w-[1.75rem] text-center text-base font-black text-dd-green tabular-nums">{copies}</span>
+                        <button type="button" onClick={() => setCopies(c => Math.min(20, c + 1))}
+                            aria-label={tx('One more copy', 'Una copia más')}
+                            className="w-9 h-full text-lg font-black text-dd-text hover:bg-dd-bg rounded-r-lg active:scale-95">+</button>
+                    </div>
                     <button
                         onClick={handlePrint}
                         disabled={!printerReady || printing}
@@ -916,7 +996,7 @@ const CopiesSection = memo(function CopiesSection({ copies, setCopies, isEs }) {
                     +
                 </button>
                 <div className="flex gap-1 ml-auto flex-wrap">
-                    {[1, 3, 5, 10].map(n => (
+                    {[1, 2, 3, 4, 5, 6, 10].map(n => (
                         <button key={n} onClick={() => setCopies(n)}
                             className={`px-2.5 py-1 rounded text-[11px] font-bold border transition ${copies === n
                                 ? 'bg-dd-green text-white border-dd-green'
@@ -1049,7 +1129,7 @@ const LabelPreview = memo(function LabelPreview({ payload, onEditDate }) {
                         // size (16..64px). Default scale 5 → 40px.
                         // Name-first layout shrinks the date to one
                         // compact line (WYSIWYG with the print).
-                        fontSize: nameFirst ? '14px' : `${8 * (Number(payload.dateNumberScale) || 5)}px`,
+                        fontSize: nameFirst ? (Number(payload.dateLineScale) === 1 ? '11px' : '14px') : `${8 * (Number(payload.dateNumberScale) || 5)}px`,
                         letterSpacing: '-1px',
                     }}>
                     {nameFirst && payload.prepWeekday ? `${payload.prepWeekday} ` : ''}{payload.prepDateNumber}{nameFirst && payload.prepTimeBig ? ` ${payload.prepTimeBig}` : ''}
@@ -1239,22 +1319,5 @@ function locationLabel(loc) {
 }
 
 function errorToHuman(code, isEs) {
-    const map = {
-        no_printer_configured: isEs
-            ? '⚠ Configura una impresora primero'
-            : '⚠ No printer configured yet',
-        printer_disabled: isEs
-            ? '⚠ La impresora está deshabilitada'
-            : '⚠ Printer is disabled',
-        'printer timeout': isEs
-            ? '⚠ La impresora no respondió. ¿Está encendida y en la misma red Wi-Fi?'
-            : '⚠ Printer did not respond. Powered on + same Wi-Fi?',
-        printer_rejected: isEs
-            ? '⚠ La impresora rechazó el trabajo. Revisa el papel.'
-            : '⚠ Printer rejected the job. Check paper / cover / status.',
-    };
-    if (map[code]) return map[code];
-    return isEs
-        ? `⚠ Impresión falló: ${code}`
-        : `⚠ Print failed: ${code}`;
+    return printErrorToHuman(code, isEs);
 }

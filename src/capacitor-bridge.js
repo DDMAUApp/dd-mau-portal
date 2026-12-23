@@ -129,10 +129,24 @@ function _takePendingBundleIfNewer() {
     return null;
 }
 
+// 2026-12-22: stickers still waiting in this device's print line would be
+// dropped by a WebView reload — hold any update until the line is empty
+// (labelPrinting publishes the count). Capped so an update can't be held
+// forever; anything still unsent is offered back on the Stickers page.
+async function waitForPrintsToFinish(capMs = 90_000) {
+    const cap = Date.now() + capMs;
+    while ((Number(globalThis.__ddmauPrintsPending) || 0) > 0 && Date.now() < cap) {
+        await new Promise(r => setTimeout(r, 1000));
+    }
+}
+
 // Apply any queued OTA now — ONLY call when _otaApplyAllowed (login screen).
 async function applyPendingOtaNow() {
     if (!_otaApplyAllowed) return false;
     if (!_otaBundlePending && !_otaPending) return false;
+    await waitForPrintsToFinish();
+    // Someone may have logged in while we waited — the login gate still rules.
+    if (!_otaApplyAllowed) return false;
     try {
         const { CapacitorUpdater } = await import('@capgo/capacitor-updater');
         const queued = _takePendingBundleIfNewer();
@@ -377,6 +391,7 @@ export async function initCapacitor() {
         //       tab-away, which would interrupt mid-task).
         // reload() swaps the WebView onto the downloaded bundle in-session.
         const applyOta = async () => {
+            await waitForPrintsToFinish();
             try { await CapacitorUpdater.reload(); }
             catch (e) { console.warn('[cap] OTA reload failed:', e?.message); }
         };
@@ -447,6 +462,7 @@ export async function applyNativeOtaWhenReady(targetVersion, { timeoutMs = 5 * 6
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
     const inputBusy = () => {
         const el = document.activeElement;
+        if ((Number(globalThis.__ddmauPrintsPending) || 0) > 0) return true;   // stickers still in the print line
         return !!(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));
     };
     const waitInputIdle = async () => {
@@ -528,6 +544,7 @@ export async function applyNativeOtaRefresh() {
     } catch { return false; }
     try {
         const { CapacitorUpdater } = await import('@capgo/capacitor-updater');
+        await waitForPrintsToFinish(30_000);
         // 2026-07-27 — explicit user intent overrides the apply-at-login gate:
         // the person tapping "Refresh now" IS the person that gate protects.
         // A bare reload() here was a silent no-op whenever nothing had been

@@ -102,6 +102,9 @@ export function useAiSearch({ query, items, enabled = true, debounceMs = 350 }) 
         // clears the query — keeps stale results from lingering.
         if (!enabled || !query || !query.trim() || !Array.isArray(items) || items.length === 0) {
             lastQueryRef.current = null;
+            // Invalidate any request still in flight — its answer belongs
+            // to an older query and must not land on this one.
+            reqRef.current++;
             setMatchingIds(null);
             setError(null);
             setLoading(false);

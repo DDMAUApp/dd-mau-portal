@@ -36,7 +36,6 @@ import {
     Wrench,
     FileText,
     Settings as SettingsIcon,
-    Bell,
     Mail,
     ShoppingCart,
     Wallet,
@@ -140,7 +139,6 @@ const NAV_GROUPS = [
             { tab: 'maintenance',   Icon: Wrench,       en: 'Maintenance',   es: 'Mantenimiento' },
             { tab: 'insurance',     Icon: FileText,     en: 'Insurance',     es: 'Seguro' },
             { tab: 'admin',         Icon: SettingsIcon, en: 'Admin',         es: 'Admin',          requires: 'admin' },
-            { tab: 'notifications', Icon: Bell,         en: 'Notifications', es: 'Notificaciones', requires: 'admin' },
             // 2026-05-26 — Andrew: "i want to make sure the notifications
             // only got to julie and andrew the owners". Owner-only inbox
             // triage tab. The 'requires: admin' gate matches owners (ids

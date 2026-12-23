@@ -263,6 +263,36 @@ export function probeAnsweredReady(res, requestId = 1) {
     return !(ipp && ippStatusIsError(ipp.statusCode));
 }
 
+// 2026-12-22 — read `printer-state` (RFC 8011 enum: 3 idle, 4 processing,
+// 5 stopped) out of a Get-Printer-Attributes reply. Returns the number, or
+// null when the body isn't IPP / doesn't carry the attribute. Pure.
+export const IPP_PRINTER_IDLE = 3;
+export function parseIppPrinterState(data) {
+    const b = ippResponseBytes(data);
+    if (!b || b.length < 9 || !parseIppResponseStatus(b)) return null;
+    let i = 8;
+    while (i < b.length) {
+        const tag = b[i++];
+        if (tag === 0x03) break;              // end-of-attributes
+        if (tag < 0x10) continue;             // group delimiter
+        if (i + 2 > b.length) break;
+        const nameLen = (b[i] << 8) | b[i + 1]; i += 2;
+        let name = '';
+        for (let k = 0; k < nameLen && i + k < b.length; k++) name += String.fromCharCode(b[i + k]);
+        i += nameLen;
+        if (i + 2 > b.length) break;
+        const valLen = (b[i] << 8) | b[i + 1]; i += 2;
+        if (name === 'printer-state' && tag === 0x23 && valLen === 4 && i + 4 <= b.length) {
+            return ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+        }
+        i += valLen;
+    }
+    return null;
+}
+// IPP server-error-busy: the printer REFUSED the job (it was never accepted),
+// so sending it again after the printer goes idle cannot double-print.
+export const IPP_STATUS_BUSY = 0x0507;
+
 // POST one IPP job to the printer. Native only (CapacitorHttp binary body).
 // Returns { ok, status, error } — NEVER throws. When the printer is asleep,
 // off, or its DHCP IP has drifted, iOS's URLSession rejects the CapacitorHttp
@@ -476,6 +506,54 @@ export async function warmBrotherDirect(ip) {
     }
 }
 
+// Ask the printer for its state. Returns 3/4/5 (idle/processing/stopped),
+// or null when it can't tell (no answer / unparsable) — callers then fall
+// back to a fixed wait. Get-Printer-Attributes can never print.
+async function readBrotherState(ip) {
+    try {
+        const res = await CapacitorHttp.post({
+            url: `http://${ip}:${BROTHER_PORT}/ipp/print`,
+            headers: { 'Content-Type': 'application/ipp' },
+            data: bytesToBase64(buildIppGetPrinterAttributes(ip)),
+            dataType: 'file',
+            responseType: 'arraybuffer',
+            connectTimeout: 4000,
+            readTimeout: 4000,
+        });
+        if (!(Number(res?.status) > 0)) return null;
+        return parseIppPrinterState(res?.data);
+    } catch {
+        return null;
+    }
+}
+
+// 2026-12-22 (Andrew: "when i print 5 of one sticker … i print the next and
+// it fails or messes with the print"). The print log showed the cause: the
+// copy loop slept a FIXED gap between copies and returned right after the
+// LAST copy was handed over — while that label was still printing. The
+// device's print line then released, the next sticker landed mid-print, and
+// the QL refused it ("busy", IPP 0x0507) or dropped it. Now we wait until
+// the printer itself reports idle. `minMs` always elapses first (the QL can
+// report idle for a moment right after accepting a job); if the state can't
+// be read we fall back to `fallbackMs` total, the old fixed behaviour.
+export async function waitBrotherIdle(ip, { minMs = 0, maxMs = 20000, fallbackMs = 2500, readState = readBrotherState, pause = sleep } = {}) {
+    const started = Date.now();
+    if (minMs > 0) await pause(minMs);
+    for (;;) {
+        // eslint-disable-next-line no-await-in-loop
+        const st = await readState(ip);
+        if (st === IPP_PRINTER_IDLE) return 'idle';
+        if (st == null) {
+            const left = fallbackMs - (Date.now() - started);
+            if (left > 0) await pause(left);
+            return 'unknown';
+        }
+        if (Date.now() - started >= maxMs) return 'timeout';
+        // eslint-disable-next-line no-await-in-loop
+        await pause(700);
+    }
+}
+
 // ── Top-level: render + send one label (copies = repeat the job; the
 // QL-820NWB does NOT support the IPP `copies` attribute, so we loop). ──
 export async function printBrotherDirect({ ip, lines, footer, footerScale, footerBold, frame = false, copies = 1, rightShift, jobName, shouldAbort }) {
@@ -524,6 +602,9 @@ export async function printBrotherDirect({ ip, lines, footer, footerScale, foote
     _brotherReachable.set(ip, ready);
     if (!awake) return { ok: false, status: 0, error: 'printer timeout' };
     let last = { ok: false, status: 0 };
+    // Another phone may be mid-print on this printer — let it finish first
+    // instead of landing a job on top of it (no fixed wait when idle/unknown).
+    await waitBrotherIdle(ip, { maxMs: 20000, fallbackMs: 0 });
     for (let i = 0; i < n; i++) {
         // 2026-07-22 (audit M3) — a 10-copy job runs ~30s; honor Cancel
         // between copies instead of printing the rest after the modal closed.
@@ -532,9 +613,21 @@ export async function printBrotherDirect({ ip, lines, footer, footerScale, foote
         }
         const ipp = buildIppPrintJob({ host: ip, urf, heightPx: height, jobName: jobName || 'DD Mau Label', requestId: i + 1 });
         // Send each copy ONCE — never re-send a print job (duplicate risk).
-        // An IPP-level rejection (M3) is a final answer too: stop, report it.
+        // The ONE exception is IPP "busy" (0x0507): the printer refused the
+        // job outright, so nothing printed — wait for idle and try again
+        // (max 3 tries). Any other answer/timeout is final: stop, report it.
         // eslint-disable-next-line no-await-in-loop
         last = await postIpp(ip, ipp, 15000, i + 1);
+        for (let busyTry = 0; busyTry < 2 && !last.ok && last.ippStatus === IPP_STATUS_BUSY; busyTry++) {
+            // eslint-disable-next-line no-await-in-loop
+            await waitBrotherIdle(ip, { minMs: 800, maxMs: 20000, fallbackMs: gapMs });
+            // The refused copy never printed — Cancel during the wait stops it.
+            if (typeof shouldAbort === 'function' && shouldAbort()) {
+                return { ok: false, error: 'cancelled', copiesPrinted: i };
+            }
+            // eslint-disable-next-line no-await-in-loop
+            last = await postIpp(ip, ipp, 15000, i + 1);
+        }
         if (!last.ok) {
             // Preserve the transport code ('printer timeout' → friendly Wi-Fi
             // guidance) so the modal doesn't collapse every failure to a vague
@@ -546,8 +639,11 @@ export async function printBrotherDirect({ ip, lines, footer, footerScale, foote
                 ...(last.message ? { message: last.message } : {}),
             };
         }
+        // Wait for THIS label to physically finish — after the last copy
+        // too, so the device's print line only moves on once the printer is
+        // really free (the next sticker can't land mid-print).
         // eslint-disable-next-line no-await-in-loop
-        if (i < n - 1) await sleep(gapMs);
+        await waitBrotherIdle(ip, { minMs: 1200, maxMs: gapMs * 4, fallbackMs: gapMs });
     }
     return { ok: true, status: last.status, via: 'brother_ipp', copies: n };
 }

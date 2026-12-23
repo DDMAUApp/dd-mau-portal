@@ -197,6 +197,29 @@ export const DEFAULT_LABEL_FORMAT = Object.freeze({
             showAllergens: false,
             footerText: 'DDMAUSTL.COM',
         },
+        // 2026-12-22 (Andrew): ⚠️ USE FIRST / status stickers — "the use
+        // first tab needs to be in big words … its not important to have
+        // the date big … put name and date in small writing." Modeled on
+        // store-bought rotation labels (Noble / RW "USE FIRST" rolls): the
+        // word fills the label, bilingual line under it, and the date +
+        // who printed it as one small line. The small "Use by" line stays
+        // (COOLING / THAWING run on hour clocks); no giant band.
+        status: {
+            layout: 'nameFirst',
+            titleScale: 6,
+            titleBold: true,
+            showTitleTranslation: true,
+            title2Scale: 2,
+            title2Bold: true,
+            showPrepWeekday: false,
+            showPreppedLabel: false,
+            dateLineScale: 1,
+            showUseByBand: false,
+            showLocation: false,
+            showIngredients: false,
+            showNotes: false,
+            showAllergens: false,
+        },
         // 2026-11-02 (Andrew): FRIED RICE RICE stickers on builds up to
         // v1.0.500. Newer builds print from riceSticker.js and never read
         // this, so a format edit can't remove their lines. Standard
@@ -260,6 +283,10 @@ const KIND_FIELD_SPECS = {
     titleBold:       boolAny,
     showTitleTranslation: boolAny,
     title2Scale:     numClamp(1, 6),
+    // 2026-12-22 (USE FIRST): per-kind weekday line + the size of the
+    // name-first layout's one-line date (1 small, 2 = the old default).
+    showPrepWeekday: boolAny,
+    dateLineScale:   numClamp(1, 2),
     // Per-kind giant use-by band control (weekday / discard-time line) —
     // only-false, as always (a per-kind entry can hide it, never force it).
     showUseByBand:   (v) => (v === false ? false : undefined),
@@ -518,7 +545,7 @@ export async function saveLabelFormat({ format, byName, printer = 'epson' }) {
         // without exporting it there; keep the two lists in sync).
         const KNOWN_KINDS = ['chemical', 'status', 'drink', 'protein',
             'topping', 'sauce', 'broth', 'base', 'side', 'other',
-            'catering', 'bottles', 'garnish', 'note'];
+            'catering', 'bottles', 'garnish', 'note', 'dessert'];
         const out = {};
         for (const k of new Set([...KNOWN_KINDS, ...Object.keys(cleaned)])) {
             if (k in cleaned) {

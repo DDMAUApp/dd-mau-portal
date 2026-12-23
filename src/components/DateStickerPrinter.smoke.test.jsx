@@ -4,8 +4,8 @@
 // feeds a live-shaped sticker_lists snapshot (including the new
 // shelfLifeHours/thawedDays fields and extra row fields like
 // nameEsIsAuto) through the subscription.
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, act, fireEvent } from '@testing-library/react';
 
 // ── Firebase mocks ────────────────────────────────────────────────
 let listsSnapshotCb = null;
@@ -30,7 +30,17 @@ vi.mock('firebase/firestore', () => ({
 vi.mock('../data/aiSearch', () => ({
     useAiSearch: () => ({ loading: false, matchingIds: null, error: null }),
 }));
-vi.mock('../data/labelPrinting', () => ({ warmPrintConfigs: vi.fn() }));
+const lp = vi.hoisted(() => ({ printPrepLabel: null, interrupted: [] }));
+vi.mock('../data/labelPrinting', () => ({
+    warmPrintConfigs: vi.fn(),
+    printPrepLabel: (...a) => lp.printPrepLabel(...a),
+    resolveShelfLifeDays: (r) => (r?.category === 'Prep' ? 4 : 5),
+    subscribePrintQueue: (cb) => { cb(0); return () => {}; },
+    takeInterruptedPrints: () => { const l = lp.interrupted; lp.interrupted = []; return l; },
+    reprintInterrupted: vi.fn(async () => ({ ok: true })),
+    isItemPrintPending: () => false,
+}));
+vi.mock('../toast', () => ({ toast: vi.fn() }));
 vi.mock('../data/buildOverrides', () => ({
     subscribeAllBuildOverrides: (cb) => { cb(new Map()); return () => {}; },
     applyBuildOverride: (b) => b,
@@ -126,5 +136,51 @@ describe('DateStickerPrinter smoke', () => {
             />,
         );
         expect(screen.getByText('Etiquetas de Fecha')).toBeInTheDocument();
+    });
+});
+
+// 2026-12-22 — smoother Stickers page.
+describe('DateStickerPrinter — one-tap date sticker, unfinished prints, All view', () => {
+    const renderPage = () => render(
+        <DateStickerPrinter language="en" staffName="Ann" storeLocation="webster"
+            staffList={[{ id: 1, name: 'Ann', role: 'FOH' }]} />,
+    );
+    beforeEach(() => { localStorage.clear(); lp.printPrepLabel = vi.fn(async () => ({ ok: true })); lp.interrupted = []; });
+
+    it('the date sticker prints straight away with its copy count (4-day Prep use-by, dateOnly)', async () => {
+        renderPage();
+        const plus = screen.getAllByRole('button', { name: 'One more copy' })[0];
+        fireEvent.click(plus); fireEvent.click(plus);
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^🏷 Print$/ })); });
+        expect(lp.printPrepLabel).toHaveBeenCalledTimes(1);
+        const a = lp.printPrepLabel.mock.calls[0][0];
+        expect(a.copies).toBe(3);
+        expect(a.shelfLifeDays).toBe(4);
+        expect(a.recipe).toMatchObject({ kind: 'base', dateOnly: true });
+        expect(a.recipe.titleEn).toMatch(/^\d{2}\/\d{2}\/\d{2}$/);
+        // …and offers 🔁 Print again
+        expect(screen.getByRole('button', { name: /Print again/ })).toBeInTheDocument();
+    });
+
+    it('a double-tap on the one-tap date Print sends ONE batch', async () => {
+        renderPage();
+        const btn = screen.getByRole('button', { name: /^🏷 Print$/ });
+        await act(async () => { fireEvent.click(btn); fireEvent.click(btn); });
+        expect(lp.printPrepLabel).toHaveBeenCalledTimes(1);
+    });
+
+    it('lists stickers an earlier session never finished, and never resends on its own', async () => {
+        lp.interrupted = [{ id: 'a', kind: 'label', title: 'Lettuce', copies: 5, state: 'sending', args: {} }];
+        renderPage();
+        expect(screen.getByText(/didn't finish/)).toBeInTheDocument();
+        expect(screen.getByText(/may have printed/)).toBeInTheDocument();
+        expect(lp.printPrepLabel).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        expect(screen.queryByText(/didn't finish/)).toBeNull();
+    });
+
+    it('catering stickers stay behind their own button in the All view', () => {
+        renderPage();
+        expect(screen.getByText(/More stickers:/)).toBeInTheDocument();
     });
 });

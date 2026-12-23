@@ -92,6 +92,9 @@ export default function ExpiringPanel({ location = 'webster', staffName, languag
         const g = { expired: [], today: [], tomorrow: [] };
         for (const r of rows || []) {
             if (r.discardedAt) continue;                 // already tossed
+            // Plain "today's date" stickers name no food — nothing to check
+            // in the walk-in (2026-12-22). Older rows: the name IS a date.
+            if (r.dateOnly || r.noUseBy || /^\d{2}\/\d{2}\/\d{2}$/.test(String(r.itemName || '').trim())) continue;
             if (r.useByDay < todayS) g.expired.push(r);
             else if (r.useByDay === todayS) {
                 // Hour-based clocks can expire mid-day — split by real time.

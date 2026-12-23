@@ -61,7 +61,10 @@ import {
 import { normalize, expandQueryTermsTight, haystackMatches } from '../data/chatSearch';
 import { useAiSearch } from '../data/aiSearch';
 import { isAdmin } from '../data/staff';
-import { warmPrintConfigs } from '../data/labelPrinting';
+import { warmPrintConfigs, printPrepLabel, resolveShelfLifeDays, subscribePrintQueue, takeInterruptedPrints, reprintInterrupted, isItemPrintPending } from '../data/labelPrinting';
+import { stickerKey, recordStickerUse, topStickerKeys, getRememberedCopies, rememberCopies } from '../data/stickerPrefs';
+import { printErrorToHuman } from '../data/printErrors';
+import { toast } from '../toast';
 import { parseAllergenText } from '../data/allergenParse';
 import { subscribeAllBuildOverrides, applyBuildOverride } from '../data/buildOverrides';
 import { subscribeAllCustomItems } from '../data/customItems';
@@ -88,7 +91,8 @@ const CHIP_LABELS = {
     sauces: ['🥢 Sauces', '🥢 Salsas'],
     stocks: ['🍲 Broths', '🍲 Caldos'],
     madeAhead: ['🥟 Made Ahead', '🥟 Pre-Hechos'],
-    snacks: ['🍪 Sweets', '🍪 Dulces'],
+    snacks: ['🍪 Snacks', '🍪 Snacks'],
+    baked: ['🧁 Baked', '🧁 Horneados'],
     drinks: ['🧋 Drinks', '🧋 Bebidas'],
     chemicals: ['🧪 Chemicals', '🧪 Químicos'],
     statusLabels: ['⚠️ Use First', '⚠️ Usar Primero'],
@@ -151,6 +155,30 @@ export default function DateStickerPrinter({
     // feedback, AI adds semantic matches ~300ms later. Flip off if
     // the AI is slow / unavailable.
     const [aiOn, setAiOn] = useState(true);
+    // ── Print line status (2026-12-22) ─────────────────────────────
+    // How many stickers this phone still has waiting/sending (🖨 pill).
+    const [queueCount, setQueueCount] = useState(0);
+    useEffect(() => subscribePrintQueue(setQueueCount), []);
+    // Stickers an earlier app session never finished sending (app closed,
+    // killed or updated mid-line). Offered back — never auto-resent.
+    const [interrupted, setInterrupted] = useState([]);
+    useEffect(() => {
+        let list = [];
+        try { list = takeInterruptedPrints(); } catch { list = []; }
+        if (list.length) setInterrupted(list);
+    }, []);
+    // 🔁 Print again — the last print from this page, offered for 60s.
+    const [lastPrint, setLastPrint] = useState(null);
+    useEffect(() => {
+        if (!lastPrint) return undefined;
+        const t = setTimeout(() => setLastPrint(null), 60_000);
+        return () => clearTimeout(t);
+    }, [lastPrint]);
+    // "Printed most here" — read once per visit so the row never reshuffles
+    // under a cook's finger right after a print.
+    const [usualKeys] = useState(() => topStickerKeys(8));
+    // Jump back to the top when a category button is tapped.
+    const topRef = useRef(null);
     // Admin-only build editor state. When set to a menu item, the
     // BuildEditorModal opens to edit that item's components.
     const [editingItem, setEditingItem] = useState(null);
@@ -411,6 +439,16 @@ export default function DateStickerPrinter({
 
     const queryTokens = useMemo(() => expandQueryTermsTight(searchDeferred), [searchDeferred]);
     const hasQuery = queryTokens.length > 0;
+    // 2026-12-22: AI is the FALLBACK — it only runs when plain matching
+    // finds little (a typo, a word not on any sticker). With plenty of
+    // plain hits, AI extras just buried the sticker the cook typed.
+    const AI_FALLBACK_BELOW = 6;
+    const substringHitCount = useMemo(() => {
+        if (!hasQuery) return 0;
+        let n = 0;
+        for (const r of searchIndex) if (haystackMatches(r.hay || '', queryTokens)) n++;
+        return n;
+    }, [searchIndex, hasQuery, queryTokens]);
 
     // AI hook — MUST sit above any conditional return (the React #300
     // hooks-after-early-return lesson from Recipes still applies).
@@ -421,7 +459,7 @@ export default function DateStickerPrinter({
     } = useAiSearch({
         query: searchDeferred,
         items: aiItems,
-        enabled: aiOn && hasQuery,
+        enabled: aiOn && hasQuery && substringHitCount < AI_FALLBACK_BELOW,
     });
     const aiIdSet = useMemo(() => (aiIds ? new Set(aiIds) : null), [aiIds]);
 
@@ -455,14 +493,29 @@ export default function DateStickerPrinter({
         if (!hasQuery) return [];
         const items = [];
         const components = [];
+        // Rank (2026-12-22): name starts with what was typed → name
+        // contains it → only the description/category matched → AI-only.
+        const q = normalize(searchDeferred).toLowerCase();
+        const rank = (row) => {
+            const en = normalize(row.nameEn || '').toLowerCase();
+            const es = normalize(row.nameEs || '').toLowerCase();
+            if (q && (en.startsWith(q) || es.startsWith(q))) return 0;
+            if (q && (en.includes(q) || es.includes(q))) return 1;
+            return rowMatchesSubstring(row) ? 2 : 3;
+        };
         for (const row of searchIndex) {
             if (!rowMatches(row)) continue;
-            if (row.kind === 'menuItem') items.push(row);
-            else components.push(row);
+            const r = { row, rank: rank(row), i: items.length + components.length };
+            if (row.kind === 'menuItem') items.push(r);
+            else components.push(r);
         }
-        return { items, components };
+        const byRank = (a, b) => (a.rank - b.rank) || (a.i - b.i);
+        return {
+            items: items.sort(byRank).map(x => x.row),
+            components: components.sort(byRank).map(x => x.row),
+        };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [searchIndex, hasQuery, queryTokens, aiIdSet]);
+    }, [searchIndex, hasQuery, queryTokens, aiIdSet, searchDeferred]);
 
     // (searchGridComponents + handleSearchPrint moved BELOW
     // handlePrintComponent — its useCallback dep array evaluated the
@@ -600,6 +653,11 @@ export default function DateStickerPrinter({
             ...(component.shelfLifeHours ? { shelfLifeHours: component.shelfLifeHours } : {}),
             ...(component.thawedDays ? { thawedDays: component.thawedDays } : {}),
             ...(component.thawedByDefault ? { thawedByDefault: true } : {}),
+            ...(component.dateOnly ? { dateOnly: true } : {}),
+            // USE FIRST / DO NOT USE…: no clock of their own → no "Use by"
+            // line (COOLING / THAWING keep theirs).
+            ...(component.kind === 'status' && !component.shelfLifeDays && !component.shelfLifeHours && !shelfFromBuild
+                ? { noUseBy: true } : {}),
         });
     }, []);
     const handleBrowsePrint = useCallback((c) => handlePrintComponent(c, null), [handlePrintComponent]);
@@ -608,9 +666,21 @@ export default function DateStickerPrinter({
     // `.map(c => ({...c}))` minted fresh cell objects per keystroke and
     // defeated StickerCell's memo for every visible match. MUST live below
     // handlePrintComponent (see the TDZ note at the old site above).
-    const searchGridComponents = useMemo(
-        () => (flatResults.components || []).map(c => ({ ...c, kind: c.componentKind || 'side' })),
-        [flatResults]);
+    // Same name in two categories (e.g. a sauce and a drink) → show which
+    // category under the name so the cook taps the right one (2026-12-22).
+    const searchGridComponents = useMemo(() => {
+        const list = flatResults.components || [];
+        const seen = new Map();
+        for (const c of list) {
+            const k = String(c.nameEn || '').trim().toLowerCase();
+            seen.set(k, (seen.get(k) || 0) + 1);
+        }
+        return list.map(c => {
+            const dup = (seen.get(String(c.nameEn || '').trim().toLowerCase()) || 0) > 1;
+            const label = isEs ? (c.categoryEs || c.category) : c.category;
+            return { ...c, kind: c.componentKind || 'side', ...(dup && label ? { dupLabel: label } : {}) };
+        });
+    }, [flatResults, isEs]);
     const handleSearchPrint = useCallback((c) => handlePrintComponent({
         kind: c.kind,
         nameEn: c.nameEn,
@@ -655,11 +725,101 @@ export default function DateStickerPrinter({
         }
     }, [staffName]);
 
+    // ── After a print (2026-12-22) ─────────────────────────────────
+    const printingComponentRef = useRef(null);
+    printingComponentRef.current = printingComponent;
+    // Runs once the print SUCCEEDED (can be seconds after the screen
+    // closed), so read the sticker from the print args, not the
+    // currently-open component.
+    const handlePrinted = useCallback((args) => {
+        const r = args?.recipe;
+        if (r && !r.dateOnly) recordStickerUse(stickerKey(r.kind, r.titleEn));
+        setLastPrint({ args, at: Date.now() });
+    }, []);
+    // One-tap buttons (date sticker, Print again) skip the print screen, so
+    // they get its guards here: a 2s lock against double-taps, and the same
+    // "still printing — print again?" question for the same sticker.
+    const oneTapLockRef = useRef(0);
+    const oneTapOk = useCallback((title) => {
+        if (Date.now() - oneTapLockRef.current < 2000) return false;
+        if (isItemPrintPending(title) && !window.confirm(tx(
+            'This sticker is still printing. Print it again?',
+            'Esta etiqueta todavía se está imprimiendo. ¿Imprimirla otra vez?',
+        ))) return false;
+        oneTapLockRef.current = Date.now();
+        return true;
+    }, [tx]);
+    const runPrint = useCallback(async (args) => {
+        const res = await printPrepLabel(args).catch((e) => ({ ok: false, error: e?.message || 'print_failed' }));
+        if (!res?.ok && res?.error !== 'cancelled') toast(printErrorToHuman(res?.error, isEs), { kind: 'error' });
+        return res;
+    }, [isEs]);
+    const printAgain = useCallback(() => {
+        const lp = lastPrint;
+        if (!lp?.args) return;
+        if (!oneTapOk(lp.args.recipe?.titleEn)) return;
+        toast(queueCount > 0
+            ? tx('🖨 In line — prints right after the one before', '🖨 En fila — se imprime después de la anterior')
+            : tx('🖨 Printing again…', '🖨 Imprimiendo otra vez…'), { kind: 'info' });
+        setLastPrint({ ...lp, at: Date.now() });   // restart the 60s
+        runPrint({ ...lp.args });
+    }, [lastPrint, queueCount, runPrint, tx, oneTapOk]);
+    // 📅 One-tap date sticker — same label the print screen makes for it
+    // (Prep category → 4-day use-by), without opening the screen.
+    const DATE_COPIES_KEY = stickerKey('base', '__date__');
+    const [dateCopies, setDateCopies] = useState(() => getRememberedCopies(DATE_COPIES_KEY) || 1);
+    const quickPrintDate = useCallback(() => {
+        const today = fmtTodaySticker();
+        if (!oneTapOk(today)) return;
+        const recipe = {
+            titleEn: today, titleEs: today, allergens: [], ingredientsEn: [], ingredientsEs: [],
+            category: KIND_TO_CATEGORY.base, kind: 'base', dateOnly: true,
+        };
+        const args = {
+            location: printLoc, slot: 'kitchen', recipe,
+            preppedBy: staffName, shelfLifeDays: resolveShelfLifeDays(recipe),
+            shelfLifeHours: null, thawState: null, language, notes: '',
+            byName: staffName, copies: dateCopies, source: 'datestickers',
+            prepDate: new Date(), useBrother: false,
+        };
+        rememberCopies(DATE_COPIES_KEY, dateCopies);
+        toast(queueCount > 0
+            ? tx('🖨 In line — prints right after the one before', '🖨 En fila — se imprime después de la anterior')
+            : tx('🖨 Printing…', '🖨 Imprimiendo…'), { kind: 'info' });
+        setLastPrint({ args, at: Date.now() });
+        runPrint(args);
+    }, [printLoc, staffName, language, dateCopies, queueCount, runPrint, tx, DATE_COPIES_KEY, oneTapOk]);
+    const resentRef = useRef(new Set());
+    const resendInterrupted = useCallback((entry) => {
+        if (!entry || resentRef.current.has(entry.id)) return;   // double-tap
+        resentRef.current.add(entry.id);
+        setInterrupted(list => list.filter(e => e.id !== entry.id));
+        Promise.resolve(reprintInterrupted(entry)).then((res) => {
+            if (res && !res.ok && res.error !== 'cancelled') toast(printErrorToHuman(res.error, isEs), { kind: 'error' });
+        }).catch(() => toast(printErrorToHuman('print_failed', isEs), { kind: 'error' }));
+    }, [isEs]);
+    // ⭐ Printed most here — resolved against the CURRENT lists so a renamed
+    // or deleted sticker drops out and use-by changes apply.
+    const usualComponents = useMemo(() => {
+        if (!usualKeys.length) return [];
+        const byKey = new Map();
+        for (const r of stickerMatchRows) {
+            if (r.kind === 'menuItem') continue;
+            const k = stickerKey(r.componentKind, r.nameEn);
+            if (k && !byKey.has(k)) byKey.set(k, r);
+        }
+        return usualKeys.map(k => byKey.get(k)).filter(Boolean)
+            .map(r => ({ ...r, id: `usual::${r.id}`, kind: r.componentKind || 'side' }));
+    }, [usualKeys, stickerMatchRows]);
+    const lastTitle = lastPrint?.args?.recipe
+        ? (isEs ? (lastPrint.args.recipe.titleEs || lastPrint.args.recipe.titleEn) : lastPrint.args.recipe.titleEn)
+        : '';
+
     return (
         <div className="p-4 pb-bottom-nav">
             <div className="max-w-3xl mx-auto">
                 {/* Header */}
-                <div className="flex items-center gap-3 mb-3">
+                <div ref={topRef} className="flex items-center gap-3 mb-3 scroll-mt-2">
                     <span className="text-3xl">🏷</span>
                     <div className="flex-1 min-w-0">
                         <h1 className="text-xl font-black text-dd-text">
@@ -691,7 +851,62 @@ export default function DateStickerPrinter({
                 {/* Sticky command bar — search + category buttons together
                     (Andrew 2026-07-24). Stays pinned while the grids scroll so
                     a cook can always jump straight to a category. */}
+                {interrupted.length > 0 && (
+                    <div className="mb-3 rounded-xl border-2 border-amber-300 bg-amber-50 p-3 text-amber-900">
+                        <div className="text-sm font-black">
+                            ⚠ {tx(
+                                `${interrupted.length} sticker print${interrupted.length === 1 ? '' : 's'} didn't finish — the app closed first`,
+                                interrupted.length === 1
+                                    ? '1 impresión no terminó — la app se cerró antes'
+                                    : `${interrupted.length} impresiones no terminaron — la app se cerró antes`,
+                            )}
+                        </div>
+                        <div className="text-[11px] mt-0.5">
+                            {tx('Check the printer before printing again — some may have come out.',
+                                'Revisa la impresora antes de imprimir otra vez — algunas pudieron salir.')}
+                        </div>
+                        <div className="mt-2 space-y-1.5">
+                            {interrupted.map(e => (
+                                <div key={e.id} className="flex items-center gap-2 bg-white rounded-lg border border-amber-200 px-2 py-1.5">
+                                    <span className="flex-1 min-w-0 text-[13px] font-bold truncate">
+                                        {e.title} ×{e.copies}
+                                        {e.state === 'sending' && (
+                                            <span className="ml-1 text-[11px] font-normal">({tx('may have printed', 'pudo haberse impreso')})</span>
+                                        )}
+                                    </span>
+                                    <button type="button" onClick={() => resendInterrupted(e)}
+                                        className="px-2.5 py-1 rounded-md bg-dd-green text-white text-[12px] font-bold active:scale-95">
+                                        🏷 {tx('Print', 'Imprimir')}
+                                    </button>
+                                    <button type="button" onClick={() => setInterrupted(list => list.filter(x => x.id !== e.id))}
+                                        aria-label={tx('Dismiss', 'Descartar')}
+                                        className="px-2 py-1 rounded-md bg-white border border-amber-300 text-[12px] font-bold">
+                                        ✕
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
+
                 <div className="sticky top-0 z-10 -mx-2 px-2 pt-1 pb-2 mb-2 bg-dd-bg/95 backdrop-blur-sm rounded-b-xl">
+                {(queueCount > 0 || lastPrint) && (
+                    <div className="flex items-center gap-2 mb-2">
+                        {queueCount > 0 && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-sky-100 border border-sky-300 text-sky-900 text-[12px] font-bold" role="status">
+                                <span className="inline-block w-2.5 h-2.5 rounded-full border-2 border-sky-600 border-t-transparent animate-spin" aria-hidden="true" />
+                                {tx(`Sending ${queueCount}…`, `Enviando ${queueCount}…`)}
+                            </span>
+                        )}
+                        {lastPrint && lastTitle && (
+                            <button type="button" onClick={printAgain}
+                                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-white border-2 border-dd-green text-dd-green-700 text-[12px] font-black active:scale-95">
+                                <span aria-hidden="true">🔁</span>
+                                <span className="truncate">{tx('Print again', 'Imprimir otra vez')}: {lastTitle} ×{lastPrint.args.copies || 1}</span>
+                            </button>
+                        )}
+                    </div>
+                )}
                 {/* Search + AI toggle */}
                 <div className="flex items-center gap-2 mb-2">
                     <div className="relative flex-1">
@@ -703,8 +918,8 @@ export default function DateStickerPrinter({
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder={aiOn
                                 ? tx(
-                                    '🔍 Search anything — "pho" finds pho + rare steak + brisket…',
-                                    '🔍 Buscar — "pho" trae pho + bistec + pecho…',
+                                    '🔍 Search stickers — "pho", "cilantro", "flan"…',
+                                    '🔍 Buscar etiquetas — "pho", "cilantro", "flan"…',
                                 )
                                 : tx(
                                     '🔍 Search menu + components ("pho", "wings", "cilantro")…',
@@ -741,7 +956,7 @@ export default function DateStickerPrinter({
                 <div className="flex flex-wrap gap-1.5" role="tablist"
                     aria-label={tx('Sticker categories', 'Categorías de etiquetas')}>
                     <button type="button" role="tab" aria-selected={sectionFilter === null}
-                        onClick={() => { setSectionFilter(null); setSearch(''); }}
+                        onClick={() => { setSectionFilter(null); setSearch(''); topRef.current?.scrollIntoView({ block: 'start' }); }}
                         className={`px-2.5 py-1.5 rounded-full text-[11.5px] font-bold border-2 transition whitespace-nowrap ${sectionFilter === null
                             ? 'bg-purple-600 text-white border-purple-700'
                             : 'bg-white text-dd-text-2 border-dd-line hover:bg-purple-50'}`}>
@@ -753,7 +968,7 @@ export default function DateStickerPrinter({
                         const label = sectionChipLabel(s, isEs);
                         return (
                             <button key={s.key} type="button" role="tab" aria-selected={on}
-                                onClick={() => { setSectionFilter(prev => prev === s.key ? null : s.key); setSearch(''); }}
+                                onClick={() => { setSectionFilter(prev => prev === s.key ? null : s.key); setSearch(''); topRef.current?.scrollIntoView({ block: 'start' }); }}
                                 className={`px-2.5 py-1.5 rounded-full text-[11.5px] font-bold border-2 transition whitespace-nowrap ${on
                                     ? 'bg-purple-600 text-white border-purple-700'
                                     : `${tone.bg} ${tone.text} border-black/10 hover:brightness-95`}`}>
@@ -763,7 +978,7 @@ export default function DateStickerPrinter({
                     })}
                     {allItems.length > 0 && (
                         <button type="button" role="tab" aria-selected={sectionFilter === 'custom'}
-                            onClick={() => { setSectionFilter(prev => prev === 'custom' ? null : 'custom'); setSearch(''); }}
+                            onClick={() => { setSectionFilter(prev => prev === 'custom' ? null : 'custom'); setSearch(''); topRef.current?.scrollIntoView({ block: 'start' }); }}
                             className={`px-2.5 py-1.5 rounded-full text-[11.5px] font-bold border-2 transition whitespace-nowrap ${sectionFilter === 'custom'
                                 ? 'bg-purple-600 text-white border-purple-700'
                                 : 'bg-white text-dd-text border-dd-line hover:bg-purple-50'}`}>
@@ -937,26 +1152,55 @@ export default function DateStickerPrinter({
                             item is we can just put todays date." Opens the
                             print modal with the date as the item name; size,
                             copies, shelf life stay adjustable as usual. */}
-                        <button
-                            onClick={() => {
-                                // Recompute fresh at tap time (a tablet can sit on
-                                // this page across midnight). Same MM/DD/YY string
-                                // in BOTH languages so the button text always
-                                // matches what prints — es-MX locale formatting
-                                // showed DD/MM on the button while printing MM/DD.
-                                handlePrintComponent({ kind: 'base', nameEn: fmtTodaySticker(), nameEs: fmtTodaySticker() }, null);
-                            }}
-                            className="w-full mb-4 flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-purple-600 text-white shadow-sm hover:bg-purple-700 active:scale-[0.99] transition">
-                            <span className="text-left min-w-0">
+                        {/* 📅 Date sticker. The left side opens the print screen
+                            (change date, use-by…); the right side prints right
+                            away — copies remembered (2026-12-22). */}
+                        <div className="w-full mb-4 flex items-stretch rounded-xl bg-purple-600 text-white shadow-sm overflow-hidden">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    // Recompute fresh at tap time (a tablet can sit on
+                                    // this page across midnight). Same MM/DD/YY string
+                                    // in BOTH languages so the button text always
+                                    // matches what prints.
+                                    handlePrintComponent({ kind: 'base', nameEn: fmtTodaySticker(), nameEs: fmtTodaySticker(), dateOnly: true }, null);
+                                }}
+                                className="flex-1 min-w-0 text-left px-4 py-3 hover:bg-purple-700 active:bg-purple-800 transition">
                                 <span className="block text-sm font-black truncate">
                                     📅 {tx("Today's date", 'Fecha de hoy')} — {fmtTodaySticker()}
                                 </span>
                                 <span className="block text-[11px] opacity-90">
-                                    {tx('Print a sticker with just the date', 'Imprime una etiqueta sólo con la fecha')}
+                                    {tx('Just the date · tap for options', 'Sólo la fecha · toca para opciones')}
                                 </span>
-                            </span>
-                            <span className="text-xl shrink-0">🏷</span>
-                        </button>
+                            </button>
+                            <div className="flex items-center gap-1 px-2 bg-purple-700/60">
+                                <button type="button" onClick={() => setDateCopies(c => Math.max(1, c - 1))}
+                                    aria-label={tx('One fewer copy', 'Una copia menos')}
+                                    className="w-8 h-8 rounded-lg bg-white/15 font-black text-lg active:scale-95">−</button>
+                                <span className="min-w-[1.5rem] text-center font-black tabular-nums" aria-label={tx('Copies', 'Copias')}>{dateCopies}</span>
+                                <button type="button" onClick={() => setDateCopies(c => Math.min(20, c + 1))}
+                                    aria-label={tx('One more copy', 'Una copia más')}
+                                    className="w-8 h-8 rounded-lg bg-white/15 font-black text-lg active:scale-95">+</button>
+                                <button type="button" onClick={quickPrintDate}
+                                    className="ml-1 px-3 h-9 rounded-lg bg-white text-purple-700 text-sm font-black active:scale-95">
+                                    🏷 {tx('Print', 'Imprimir')}
+                                </button>
+                            </div>
+                        </div>
+                        {sectionFilter === null && usualComponents.length >= 2 && (
+                            <section className="mb-5">
+                                <h2 className="text-[11px] font-black uppercase tracking-widest text-dd-text-2 mb-1.5 pl-1">
+                                    ⭐ {tx('Printed most on this tablet', 'Más impresas en esta tableta')}
+                                </h2>
+                                <StickerGrid
+                                    components={usualComponents}
+                                    toneFor={searchToneFor}
+                                    isEs={isEs}
+                                    tx={tx}
+                                    onPrint={handleSearchPrint}
+                                />
+                            </section>
+                        )}
                         <StickerMatchContext.Provider value={stickerMatchCtx}>
                         <BuildSheetBrowse
                             isEs={isEs}
@@ -1021,6 +1265,7 @@ export default function DateStickerPrinter({
                         language={language}
                         source="datestickers"
                         onClose={() => setPrintingComponent(null)}
+                        onPrinted={handlePrinted}
                     />
                 </Suspense>
             )}
@@ -1278,7 +1523,12 @@ const StickerCell = memo(function StickerCell({ component, tone, isEs, tx, onPri
                 title={tx('Tap to print this sticker', 'Toca para imprimir esta etiqueta')}
                 className={`w-full min-h-[64px] rounded-xl border-2 border-black/10 ${tone.bg} ${tone.text} px-2 py-2.5 flex items-center justify-center text-center text-[13px] font-extrabold leading-tight shadow-sm hover:brightness-[0.97] active:scale-95 transition select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-500`}
             >
-                <span className="break-words">{name}</span>
+                <span className="break-words">
+                    {name}
+                    {component.dupLabel && (
+                        <span className="block text-[10px] font-bold opacity-70 mt-0.5">{component.dupLabel}</span>
+                    )}
+                </span>
             </button>
             {subCount > 0 && (
                 <button
@@ -1391,9 +1641,15 @@ function BuildSheetBrowse({ isEs, tx, onPrint, stickerLists, editMode, onSaveSec
     };
     // Category-chip filter (2026-07-24): a non-null filter shows just that
     // section. 'custom' is handled by the parent (the ⭐ section lives there).
+    // 2026-12-22: in "All", the customer-facing lists (🎉 Catering, bottle
+    // labels) stay behind their own buttons — they're printed rarely and
+    // were most of the scrolling. Edit mode still shows everything.
+    const hiddenInAll = sectionFilter === null && !editMode
+        ? sections.filter(s => CUSTOMER_FACING_KINDS.has(s.kind))
+        : [];
     const visibleSections = sectionFilter && sectionFilter !== 'custom'
         ? sections.filter(s => s.key === sectionFilter)
-        : (sectionFilter === 'custom' ? [] : sections);
+        : (sectionFilter === 'custom' ? [] : sections.filter(s => !hiddenInAll.includes(s)));
     return (
         <div className="space-y-5">
             {visibleSections.map(section => (
@@ -1414,6 +1670,11 @@ function BuildSheetBrowse({ isEs, tx, onPrint, stickerLists, editMode, onSaveSec
                     allSections={sections}
                 />
             ))}
+            {hiddenInAll.length > 0 && (
+                <p className="text-[12px] text-dd-text-2 text-center">
+                    {tx('More stickers:', 'Más etiquetas:')} {hiddenInAll.map(s => sectionChipLabel(s, isEs)).join(' · ')} — {tx('tap its button at the top.', 'toca su botón arriba.')}
+                </p>
+            )}
         </div>
     );
 }
@@ -1717,7 +1978,7 @@ const BuildSheetFlatSection = memo(function BuildSheetFlatSection({
 const SECTION_KIND_CHOICES = [
     ['other', 'Gray'], ['protein', 'Red'], ['topping', 'Green'], ['base', 'Tan'],
     ['sauce', 'Orange'], ['broth', 'Yellow'], ['side', 'Purple'], ['drink', 'Blue'],
-    ['chemical', 'Pink'], ['status', 'Bright yellow'],
+    ['chemical', 'Pink'], ['status', 'Bright yellow'], ['dessert', 'Light pink (Baked)'],
     // Customer-facing kinds (2026-08 audit P2): these were MISSING, so the
     // 🎉 Catering / 🍾 Bottles sections rendered a BLANK select here — and
     // one accidental pick silently destroyed their customer-facing label
@@ -1798,7 +2059,7 @@ function CategoryEditor({ sections, stickerLists, staffName, isEs, tx }) {
                                 className="flex-1 min-w-[9rem] px-2 py-1.5 text-xs border border-dd-line rounded bg-white" />
                             <select value={s.kind}
                                 disabled={LOCKED_KIND_KEYS.has(s.key)}
-                                title={LOCKED_KIND_KEYS.has(s.key) ? tx('This category always opens the rice log — its type can\'t change.', 'Esta categoría siempre abre el registro de arroz — su tipo no cambia.') : undefined}
+                                title={LOCKED_KIND_KEYS.has(s.key) ? tx('This built-in category\'s type can\'t change.', 'El tipo de esta categoría no se puede cambiar.') : undefined}
                                 onChange={(e) => {
                                     const nextKind = e.target.value;
                                     // Leaving a customer-facing kind flips the
@@ -2069,6 +2330,7 @@ const KIND_TO_CATEGORY = Object.freeze({
     catering: 'Other',
     bottles:  'Other',
     rice_batch: 'Prep',
+    dessert:  'Other',
 });
 
 // Stable tone lookup for the search-results grid (identity-stable so the

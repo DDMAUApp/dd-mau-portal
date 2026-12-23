@@ -50,6 +50,7 @@ import {
     BUILD_SHEET_STOCKS,
     BUILD_SHEET_MADE_AHEAD,
     BUILD_SHEET_DRINKS,
+    BUILD_SHEET_BAKED,
 } from './buildSheet';
 
 // The editable sections — Andrew 2026-06-11: "too many items. alot
@@ -131,9 +132,21 @@ export const STICKER_SECTIONS = Object.freeze([
     {
         key: 'snacks',
         kind: 'side',
-        titleEn: '🍪 Sweets & Snacks',
-        titleEs: '🍪 Dulces y Snacks',
+        titleEn: '🍪 Snacks',
+        titleEs: '🍪 Snacks',
         defaults: BUILD_SHEET_SWEETS_SNACKS,
+    },
+    {
+        // 2026-12-22 (Andrew): "these make a baked section" — cakes,
+        // cookies, flan, mousse (+ toppings). Own 'dessert' kind (pink).
+        // The live doc got this section the same day with kind 'other'
+        // (the app then on phones didn't know 'dessert'); LOCKED below so
+        // this build shows it pink no matter what an older build saves.
+        key: 'baked',
+        kind: 'dessert',
+        titleEn: '🧁 Baked',
+        titleEs: '🧁 Horneados',
+        defaults: BUILD_SHEET_BAKED,
     },
     {
         key: 'drinks',
@@ -291,11 +304,11 @@ export function getStampedDefaults(sectionKey) {
 // ({key, kind, titleEn, titleEs}). Absent → the hardcoded STICKER_SECTIONS.
 // Built-in sections that a bad save dropped are re-appended, so the
 // Proteins list can never disappear; only CUSTOM sections are deletable.
-export const LOCKED_KIND_KEYS = Object.freeze(new Set(['friedRiceRice']));
+export const LOCKED_KIND_KEYS = Object.freeze(new Set(['friedRiceRice', 'baked']));
 const VALID_SECTION_KINDS = [
     'base', 'topping', 'protein', 'sauce', 'broth', 'side', 'garnish',
     'note', 'drink', 'other', 'chemical', 'status', 'catering', 'bottles',
-    'rice_batch',
+    'rice_batch', 'dessert',
 ];
 export function resolveSections(data) {
     const ov = Array.isArray(data?.sectionsOverride) ? data.sectionsOverride : null;

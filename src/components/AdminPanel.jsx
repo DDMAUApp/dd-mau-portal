@@ -80,6 +80,8 @@ const InventoryListsAdmin = reactLazy(() => import('./InventoryListsAdmin'));
 // Payroll wizard — owner-only, password-gated. Lazy so its engine + exceljs
 // only download when the section is expanded.
 const PayrollPanel = reactLazy(() => import('./payroll/PayrollPanel'));
+// 2026-12-22: the Notifications page moved here from its own sidebar tab.
+const NotificationsAdminPage = reactLazy(() => import('./NotificationsAdmin'));
 // 2026-05-24 — MenuEditor (the public menu / TV menu data editor)
 // removed from AdminPanel per Andrew: "in the admin page i want to get
 // rid of public menu board. we dont need it." The component file
@@ -2619,7 +2621,8 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                 printers:         { emoji: '🏷', tint: 'tint-purple', label: hubTx('Printers', 'Impresoras') },
                 menueditor:       { emoji: '🍜', tint: 'tint-green',  label: hubTx('Menu editor', 'Editor menú') },
                 menuscreens:      { emoji: '📺', tint: 'tint-sky',    label: hubTx('TV screens', 'Pantallas') },
-                push:             { emoji: '🔔', tint: 'tint-blue',   label: hubTx('Push', 'Push') },
+                notifications:    { emoji: '📲', tint: 'tint-blue',   label: hubTx('Notifications', 'Notificaciones') },
+                push:             { emoji: '🔔', tint: 'tint-blue',   label: hubTx('Push test', 'Prueba push') },
                 chathistory:      { emoji: '💬', tint: 'tint-cyan',   label: hubTx('Chat log', 'Chats') },
                 onboarding:       { emoji: '🪪', tint: 'tint-rose',   label: hubTx('Onboarding', 'Onboarding'), badge: onboardingPendingApps },
                 health:           { emoji: '🏥', tint: 'tint-red',    label: hubTx('Health', 'Salud') },
@@ -2651,7 +2654,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                 { id: 'g-stickers', emoji: '🏷', title: hubTx('Stickers & Menu', 'Etiquetas y Menú'),
                     tools: ['labelformat', 'printers', 'menueditor', 'menuscreens', 'catering', ...(isAdmin(staffName, staffList) ? ['pricecheck'] : [])] },
                 { id: 'g-comms',    emoji: '📣', title: hubTx('Communication', 'Comunicación'),
-                    tools: ['push', 'chathistory'] },
+                    tools: [...(isAdmin(staffName, staffList) ? ['notifications'] : []), 'push', 'chathistory'] },
                 { id: 'g-hiring',   emoji: '🧾', title: hubTx('Hiring & Compliance', 'Contratación y Cumplimiento'),
                     tools: [...(hasOnboardingAccess && onNavigate ? ['onboarding'] : []), 'health'] },
                 // Logs & History is the one category added beyond Andrew's
@@ -5415,6 +5418,16 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                         isn't deployed (`firebase deploy --only functions`) or
                         background SW isn't registering (check console for
                         "FCM service worker register failed"). */}
+                    {show('notifications') && isAdmin(staffName, staffList) && (
+                        <ReactSuspense fallback={
+                            <p className="text-xs text-gray-400 italic px-2 py-3">
+                                {language === 'es' ? 'Cargando…' : 'Loading…'}
+                            </p>
+                        }>
+                            <NotificationsAdminPage language={language} staffName={staffName} staffList={staffList} setStaffList={setStaffList} />
+                        </ReactSuspense>
+                    )}
+
                     {show('push') && (<CollapsibleAdminSection emoji="🔔" tone="blue" defaultOpen
                         title={language === 'es' ? 'Notificaciones push — diagnóstico' : 'Push notifications — diagnostic'}
                         subtitle={language === 'es' ? 'Estado de permisos/tokens + botón de prueba' : 'Permission/token state + test-push button'}>

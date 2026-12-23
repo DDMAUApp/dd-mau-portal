@@ -26,7 +26,17 @@ vi.mock('firebase/firestore', () => ({
 vi.mock('../data/aiSearch', () => ({
     useAiSearch: () => ({ loading: false, matchingIds: null, error: null }),
 }));
-vi.mock('../data/labelPrinting', () => ({ warmPrintConfigs: vi.fn() }));
+const lp = vi.hoisted(() => ({ printPrepLabel: null, interrupted: [] }));
+vi.mock('../data/labelPrinting', () => ({
+    warmPrintConfigs: vi.fn(),
+    printPrepLabel: (...a) => lp.printPrepLabel(...a),
+    resolveShelfLifeDays: (r) => (r?.category === 'Prep' ? 4 : 5),
+    subscribePrintQueue: (cb) => { cb(0); return () => {}; },
+    takeInterruptedPrints: () => { const l = lp.interrupted; lp.interrupted = []; return l; },
+    reprintInterrupted: vi.fn(async () => ({ ok: true })),
+    isItemPrintPending: () => false,
+}));
+vi.mock('../toast', () => ({ toast: vi.fn() }));
 vi.mock('../data/buildOverrides', () => ({
     subscribeAllBuildOverrides: (cb) => { cb(new Map()); return () => {}; },
     applyBuildOverride: (b) => b,

@@ -391,9 +391,14 @@ export default function LabelFormatEditor({ language = 'en', byName, startExpand
                                     }
                                     update({ kindFormats: next });
                                 };
+                                // Kinds with a built-in format (USE FIRST, catering,
+                                // bottles, rice) come back on the next read, so
+                                // "remove" there means "reset to built-in".
+                                const seededKind = DEFAULT_LABEL_FORMAT.kindFormats?.[kindSel];
                                 const removeKind = () => {
                                     const next = { ...(draft.kindFormats || {}) };
-                                    delete next[kindSel];
+                                    if (seededKind) next[kindSel] = { ...seededKind };
+                                    else delete next[kindSel];
                                     update({ kindFormats: next });
                                 };
                                 if (!ov) {
@@ -446,7 +451,9 @@ export default function LabelFormatEditor({ language = 'en', byName, startExpand
                                         </button>
                                         <button type="button" onClick={removeKind}
                                             className="w-full py-1.5 rounded-lg bg-white border border-red-300 text-red-700 text-[11px] font-bold hover:bg-red-50">
-                                            {tx('Remove override (use default format)', 'Quitar ajuste (usar formato general)')}
+                                            {seededKind
+                                                ? tx('Reset to built-in format', 'Restablecer formato original')
+                                                : tx('Remove override (use default format)', 'Quitar ajuste (usar formato general)')}
                                         </button>
                                     </div>
                                 );

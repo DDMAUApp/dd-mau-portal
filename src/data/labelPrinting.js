@@ -360,10 +360,14 @@ export function applyLabelSizePreset(format, presetId, printerType) {
 // /config/label_format carries kindFormats: { [kind]: {...} }; a sticker's
 // kind ('chemical', 'status', …) rides on the recipe object into every
 // print path, so matching overrides shallow-merge over the base format.
-export function resolveLabelFormatForKind(format, kind) {
+export function resolveLabelFormatForKind(format, kind, recipe = null) {
     const ov = kind && format?.kindFormats?.[kind];
-    if (!ov || typeof ov !== 'object') return format;
-    return { ...format, ...ov };
+    const merged = (!ov || typeof ov !== 'object') ? format : { ...format, ...ov };
+    // 2026-12-22: a rotation flag with no clock of its own (USE FIRST, DO
+    // NOT USE…) goes on a container that already carries its real date — a
+    // made-up "Use by" (today + 5) could contradict it. Drop the line.
+    if (recipe?.noUseBy) return { ...merged, showUseBy: false };
+    return merged;
 }
 
 function printerDocPath(location, slot) {
@@ -1116,6 +1120,8 @@ export function buildLabelPayload({
         // as the top/huge element and shrinks the date to one small line
         // (sanitizer buckets etc.).
         layout:   format?.layout === 'nameFirst' ? 'nameFirst' : 'standard',
+        // Name-first date line size ceiling (1 small … 2 default).
+        dateLineScale: Math.max(1, Math.min(2, Number(format?.dateLineScale) || 2)),
         // Bug fix 2026-05-20: forward the preset's physical dims +
         // id from the format to the payload. printPrepLabel /
         // printFreeText / buildBrotherPrintDoc all read these off
@@ -1302,8 +1308,10 @@ function renderPrepLabelBody(payload) {
             // timeScale it keeps its own fixed styling, and defaulting
             // dateBold=true here would silently bold the date on every
             // already-saved nameFirst kind. Standard layout honors both.)
-            // Compact — scale 2 when it fits this roll, else 1.
-            const ds = dateLine.length * 2 <= cols ? 2 : 1;
+            // Compact — the kind's dateLineScale (default 2) when it fits
+            // this roll, else 1.
+            const dsMax = Math.max(1, Math.min(2, Number(payload.dateLineScale) || 2));
+            const ds = dateLine.length * dsMax <= cols ? dsMax : 1;
             lines.push(`<text width="${ds}" height="${ds}"/>`);
             lines.push(`<text>${escapeXml(dateLine)}&#10;</text>`);
             lines.push(`<text width="1" height="1"/>`);
@@ -1556,7 +1564,8 @@ export function buildLabelPreviewModel(payload) {
             payload.prepDateNumber || payload.prepDateBig,
             payload.prepTimeBig].filter(Boolean).join(' ');
         if (dateLine) {
-            const ds = dateLine.length * 2 <= cols ? 2 : 1;
+            const dsMax = Math.max(1, Math.min(2, Number(payload.dateLineScale) || 2));
+            const ds = dateLine.length * dsMax <= cols ? dsMax : 1;
             // No dateBold/timeBold here — matches the renderer (the fused
             // nameFirst date line keeps its fixed plain styling).
             push(dateLine, { w: ds, h: ds, center: true });
@@ -2707,11 +2716,110 @@ let _printChain = Promise.resolve();
 // queue itself must never drop or retry a job.
 let _pendingPrints = 0;
 export function pendingPrintCount() { return _pendingPrints; }
-function serializePrint(fn) {
+// App updates (deploy broadcast / OTA) check this global before reloading,
+// so an update can never kill a sticker that's still waiting in line.
+const _queueListeners = new Set();
+const _queuedTitles = [];   // item names waiting in / going through this phone's line
+function _publishPending() {
+    try { globalThis.__ddmauPrintsPending = _pendingPrints; } catch { /* non-browser */ }
+    for (const fn of _queueListeners) { try { fn(_pendingPrints); } catch { /* listener */ } }
+}
+// Live count of stickers still in this phone's print line (for the
+// "🖨 Sending…" pill). Returns an unsubscribe.
+export function subscribePrintQueue(fn) {
+    _queueListeners.add(fn);
+    try { fn(_pendingPrints); } catch { /* listener */ }
+    return () => { _queueListeners.delete(fn); };
+}
+// Is a print of THIS item still in the line? (the modal only asks
+// "print again?" for the same sticker — a different one just queues).
+export function isItemPrintPending(title) {
+    const k = String(title || '').trim().toLowerCase();
+    return !!k && _queuedTitles.includes(k);
+}
+function _printTitle(kind, args) {
+    return kind === 'label'
+        ? String(args?.recipe?.titleEn || args?.recipe?.title || 'Sticker')
+        : String(args?.text || 'Custom print').split('\n')[0];
+}
+function serializePrint(fn, outboxEntry = null, title = '') {
     _pendingPrints++;
-    const run = _printChain.then(fn, fn).finally(() => { _pendingPrints = Math.max(0, _pendingPrints - 1); });
+    const titleKey = String(title || outboxEntry?.title || '').trim().toLowerCase();
+    _queuedTitles.push(titleKey);
+    _publishPending();
+    if (outboxEntry) outboxAdd(outboxEntry);
+    const start = () => {
+        if (outboxEntry) outboxMark(outboxEntry.id, 'sending');
+        return fn();
+    };
+    const run = _printChain.then(start, start).finally(() => {
+        _pendingPrints = Math.max(0, _pendingPrints - 1);
+        const qi = _queuedTitles.indexOf(titleKey);
+        if (qi >= 0) _queuedTitles.splice(qi, 1);
+        _publishPending();
+        if (outboxEntry) outboxRemove(outboxEntry.id);
+    });
     _printChain = run.then(() => {}, () => {});
     return run;
+}
+
+// ── Print outbox (2026-12-22) ───────────────────────────────────────
+// Andrew: "is there a print line that cant be disturbed even if you close
+// the app? once it sends its sent". Once a job reaches the printer it IS
+// safe — the Epson holds the whole batch and prints it even if the phone
+// walks away. The gap was jobs still WAITING in this phone's line (behind a
+// slow 10-copy batch) when the app is closed, killed or updated: they
+// vanished silently. Every queued job is now mirrored to localStorage and
+// cleared when it settles. Anything left over from an earlier app session
+// is offered back on the Stickers page ("didn't print — Print again?"),
+// never re-sent automatically (it might have printed: double-print rule).
+const OUTBOX_KEY = 'ddmau:printOutbox';
+const OUTBOX_SESSION = Math.random().toString(36).slice(2, 10);
+const OUTBOX_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+function _readOutbox() {
+    try {
+        const a = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
+        return Array.isArray(a) ? a.filter(e => e && typeof e === 'object') : [];
+    } catch { return []; }
+}
+function _writeOutbox(a) {
+    try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(a.slice(-20))); } catch { /* quota / private mode */ }
+}
+function outboxAdd(entry) { _writeOutbox([..._readOutbox().filter(e => e.id !== entry.id), entry]); }
+function outboxMark(id, state) { _writeOutbox(_readOutbox().map(e => (e.id === id ? { ...e, state } : e))); }
+function outboxRemove(id) { _writeOutbox(_readOutbox().filter(e => e.id !== id)); }
+// JSON round-trip drops functions (shouldAbort) and turns Dates into ISO
+// strings; revived on reprint.
+function _outboxEntry(kind, args) {
+    let safe = null;
+    try { safe = JSON.parse(JSON.stringify(args || {})); } catch { return null; }
+    const title = _printTitle(kind, args);
+    return {
+        id: `${OUTBOX_SESSION}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        session: OUTBOX_SESSION, kind, title: title.slice(0, 60),
+        copies: Math.max(1, Math.floor(Number(args?.copies) || 1)),
+        at: Date.now(), state: 'queued', args: safe,
+    };
+}
+// Jobs an EARLIER app session left unfinished (this session's live queue is
+// never returned). Removes what it returns; drops anything older than 12h.
+export function takeInterruptedPrints(now = Date.now()) {
+    // 🧪 Test mode prints nothing — don't use up a real "didn't finish"
+    // banner it can't reprint.
+    if (TEST_MODE) return [];
+    const all = _readOutbox();
+    const mine = all.filter(e => e && e.session === OUTBOX_SESSION);
+    const left = all.filter(e => e && e.session !== OUTBOX_SESSION && now - (Number(e.at) || 0) < OUTBOX_MAX_AGE_MS);
+    if (left.length || mine.length !== all.length) _writeOutbox(mine);
+    return left.map(({ id, kind, title, copies, at, state, args }) => ({ id, kind, title, copies, at, state, args }));
+}
+export function reprintInterrupted(entry) {
+    const args = { ...(entry?.args || {}) };
+    if (entry?.kind === 'label') {
+        if (typeof args.prepDate === 'string') args.prepDate = new Date(args.prepDate);
+        return printPrepLabel(args);
+    }
+    return printFreeText(args);
 }
 
 // Convenience wrapper — like printPrepLabel but for free-text. The
@@ -2720,7 +2828,7 @@ function serializePrint(fn) {
 // log volume).
 export function printFreeText(args) {
     if (TEST_MODE) return Promise.resolve(testModePrintSkipped());
-    return serializePrint(() => _printFreeTextImpl(args));
+    return serializePrint(() => _printFreeTextImpl(args), _outboxEntry('free', args), _printTitle('free', args));
 }
 async function _printFreeTextImpl({
     location, slot = DEFAULT_PRINTER_SLOT,
@@ -2894,6 +3002,19 @@ async function _printFreeTextImpl({
 // serialized print chain. Cleared by any successful probe or print.
 const PROBE_FAIL_TTL_MS = 10_000;
 const _probeFailedAt = new Map();   // 'ip:port' → Date.now() of last failed preflight
+// 2026-12-22 — a transport error that PROVES the job never left the phone:
+// the TCP connect itself was refused or timed out. Android/OkHttp words it
+// "failed to connect to /ip (port 80) … after Nms" or "Failed to connect to
+// /ip:80"; iOS says "Could not connect to the server." Anything else — "The
+// request timed out", "The network connection was lost" — is AMBIGUOUS (the
+// job may be printing) and must never be re-sent (double-print rule).
+export function isDefiniteConnectFailure(e) {
+    const msg = String(e?.message || e || '');
+    return /failed to connect to/i.test(msg) || /could not connect to the server/i.test(msg);
+}
+const EPSON_JOB_CONNECT_MS = 5_000;
+const EPSON_CONNECT_RETRIES = 4;   // 5 tries ≈ 30s max on Android while another batch prints
+
 export async function sendToPrinter(printer, eposXml, meta = {}) {
     if (TEST_MODE) return { ok: true, status: 200, testMode: true };
     // Capture the start time so the print job log records latency.
@@ -3027,18 +3148,38 @@ export async function sendToPrinter(printer, eposXml, meta = {}) {
                 finalize({ ok: false, error: 'timeout' });
                 throw new Error('printer timeout');
             }
-            // Send the job ONCE. Both timeout fields get the full window:
-            // iOS reads connectTimeout as the total budget (see above);
-            // Android connects instantly on LAN (the probe just proved
-            // reachability) so the wide connect value costs nothing.
-            const native = await CapacitorHttp.post({
-                url,
-                headers: { 'Content-Type': 'text/xml; charset=utf-8', 'SOAPAction': '""' },
-                data: eposXml,                 // already a string — sent as-is
-                responseType: 'text',          // ePOS replies with XML, not JSON
-                readTimeout: READ_TIMEOUT,
-                connectTimeout: READ_TIMEOUT,
-            });
+            // Send the job ONCE. Both timeout fields get the full window on
+            // iOS (it reads connectTimeout as the total budget — see above).
+            // 2026-12-22: the ONE safe re-send is a job that provably never
+            // reached the printer — a refused/timed-out TCP CONNECT (no
+            // byte of the job was sent, so it cannot have printed). The print
+            // log showed ~50 Android jobs hanging 15–60s on "failed to connect"
+            // while the TM-L100 was busy printing another tablet's batch, then
+            // failing. Android honours a separate connect timeout, so it gets
+            // a short one and a few quick retries; iOS keeps the single budget
+            // and only retries its explicit "Could not connect" error.
+            const isAndroid = Capacitor.getPlatform?.() === 'android';
+            let native = null;
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    // eslint-disable-next-line no-await-in-loop
+                    native = await CapacitorHttp.post({
+                        url,
+                        headers: { 'Content-Type': 'text/xml; charset=utf-8', 'SOAPAction': '""' },
+                        data: eposXml,                 // already a string — sent as-is
+                        responseType: 'text',          // ePOS replies with XML, not JSON
+                        readTimeout: READ_TIMEOUT,
+                        connectTimeout: isAndroid ? EPSON_JOB_CONNECT_MS : READ_TIMEOUT,
+                    });
+                    break;
+                } catch (e) {
+                    if (attempt >= EPSON_CONNECT_RETRIES || !isDefiniteConnectFailure(e)) throw e;
+                    // eslint-disable-next-line no-await-in-loop
+                    await new Promise((r) => setTimeout(r, 1500));
+                    // Nothing was sent yet — Cancel still stops it cleanly.
+                    if (typeof meta.shouldAbort === 'function' && meta.shouldAbort()) throw new Error('cancelled');
+                }
+            }
             httpStatus = native?.status || 0;
             body = typeof native?.data === 'string' ? native.data : String(native?.data ?? '');
         } else {
@@ -3202,7 +3343,7 @@ export function subscribePrintJobs(cb, max = 50) {
 // Serialized per device — see serializePrint above.
 export function printPrepLabel(args) {
     if (TEST_MODE) return Promise.resolve(testModePrintSkipped());
-    return serializePrint(() => _printPrepLabelImpl(args));
+    return serializePrint(() => _printPrepLabelImpl(args), _outboxEntry('label', args), _printTitle('label', args));
 }
 async function _printPrepLabelImpl({
     location, slot = DEFAULT_PRINTER_SLOT,
@@ -3270,7 +3411,7 @@ async function _printPrepLabelImpl({
         const useBrotherDirect = useBrother && !!printer.brotherIp;
         const brotherOutput = useBrotherDirect || type === PRINTER_TYPES.BROTHER_QL;
         const baseFormat = brotherOutput ? brotherFormat : epsonFormat;
-        const format = resolveLabelFormatForKind(baseFormat, recipe?.kind);
+        const format = resolveLabelFormatForKind(baseFormat, recipe?.kind, recipe);
         const days = Number.isFinite(shelfLifeDays) && shelfLifeDays > 0
             ? Math.floor(shelfLifeDays)
             : resolveShelfLifeDays(recipe, baseFormat?.defaultShelfLifeDays);
@@ -3381,6 +3522,7 @@ async function _printPrepLabelImpl({
                 source,
                 title: String(recipe?.titleEn || 'Label').slice(0, 80),
                 byName, copies: c,
+                shouldAbort,      // honored between connect retries (never mid-job)
             });
             transport = 'epson_epos';
         }
@@ -3434,6 +3576,11 @@ async function _printPrepLabelImpl({
                 useByDay: `${useByDate.getFullYear()}-${String(useByDate.getMonth() + 1).padStart(2, '0')}-${String(useByDate.getDate()).padStart(2, '0')}`,
                 hoursBased: !!payload.hoursBased,
                 ...(thawState ? { thawState } : {}),
+                // 2026-12-22: what was printed, for "most printed" and so the
+                // Expiring list can skip plain date stickers (no food named).
+                ...(recipe?.kind ? { kind: String(recipe.kind).slice(0, 30) } : {}),
+                ...(recipe?.dateOnly ? { dateOnly: true } : {}),
+                ...(recipe?.noUseBy ? { noUseBy: true } : {}),
                 source,
                 createdAt: serverTimestamp(),
             }).catch(() => {});

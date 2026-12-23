@@ -67,6 +67,7 @@ afterEach(() => { vi.useRealTimers(); });
 describe('PrintLabelModal — smoke', () => {
     it('renders an editable sticker with its category default', () => {
         renderModal({ titleEn: 'Pho Broth', titleEs: 'Caldo de Pho', allergens: [], category: 'Stocks & Broths', kind: 'broth' });
+        fireEvent.click(screen.getByRole('button', { name: /Edit/ }));
         expect(screen.getByText('Item name (English)')).toBeInTheDocument();
         expect(screen.getByText('default 5d')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /Print label/ })).toBeEnabled();
@@ -145,6 +146,7 @@ describe('M1 — bottle description survives the editable rebuild', () => {
 describe('M7 — name fields name their language', () => {
     it('Spanish UI: English field + Spanish field, the Spanish one bound to titleEs', () => {
         renderModal({ titleEn: 'Pho Broth', titleEs: 'Caldo de Pho', allergens: [], category: 'Other' }, { language: 'es' });
+        fireEvent.click(screen.getByRole('button', { name: /Editar/ }));
         expect(screen.getByLabelText('Nombre en inglés')).toHaveValue('Pho Broth');
         expect(screen.getByLabelText('Nombre en español (opcional)')).toHaveValue('Caldo de Pho');
         expect(screen.queryByText('English name (optional)')).toBeNull();
@@ -188,5 +190,57 @@ describe('C4 — back-dated prep keeps a real time of day', () => {
         fireEvent.change(container.querySelector('input[type="time"]'), { target: { value: '23:00' } });
         expect(container.querySelector('input[type="time"]')).toHaveValue('07:05');
         expect(bodyText()).toContain('11:05a');   // 7:05a + 4h, not 3:00a tomorrow
+    });
+});
+
+// 2026-12-22 — smoother print screen.
+describe('print screen: fold, remembered copies, date sticker, Print again', () => {
+    beforeEach(() => localStorage.clear());
+
+    it('a sticker picked from the list folds its name editor; a blank one opens it', () => {
+        const { unmount } = renderModal({ titleEn: 'Lettuce', allergens: [], category: 'Vegetables', kind: 'veg' });
+        expect(screen.queryByText('Item name (English)')).toBeNull();
+        expect(bodyText()).toContain('Lettuce');
+        unmount();
+        renderModal({ titleEn: '', allergens: [], category: 'Other' });
+        expect(screen.getByText('Item name (English)')).toBeInTheDocument();
+    });
+
+    it('remembers the copy count per sticker on this device', async () => {
+        const recipe = { titleEn: 'Lettuce', allergens: [], category: 'Vegetables', kind: 'veg' };
+        const { unmount } = renderModal(recipe);
+        for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole('button', { name: 'One more copy' }));
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Print 5× labels/ })); });
+        expect(h.printPrepLabel.mock.calls[0][0].copies).toBe(5);
+        unmount();
+        const r2 = renderModal(recipe);
+        expect(screen.getByRole('button', { name: /Print 5× labels/ })).toBeInTheDocument();
+        r2.unmount();
+        renderModal({ ...recipe, titleEn: 'Cucumber' });
+        expect(screen.getByRole('button', { name: /Print label/ })).toBeInTheDocument();
+    });
+
+    it('date sticker: its name follows a changed date (never two dates) and is flagged dateOnly', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(2026, 8, 23, 7, 5));
+        const { container } = renderModal({ titleEn: '09/23/26', titleEs: '09/23/26', allergens: [], category: 'Other', kind: 'base', dateOnly: true });
+        fireEvent.click(screen.getByRole('button', { name: /Change date/ }));
+        fireEvent.change(container.querySelector('input[type="date"]'), { target: { value: '2026-09-22' } });
+        expect(bodyText()).not.toContain('09/23/26');
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Print label/ })); });
+        const args = h.printPrepLabel.mock.calls[0][0];
+        expect(args.recipe.titleEn).toBe('09/22/26');
+        expect(args.recipe.dateOnly).toBe(true);
+    });
+
+    it('hands the exact print arguments to onPrinted (for Print again), minus the cancel hook', async () => {
+        const onPrinted = vi.fn();
+        renderModal({ titleEn: 'Lettuce', allergens: [], category: 'Vegetables', kind: 'veg' }, { onPrinted });
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Print label/ })); });
+        expect(onPrinted).toHaveBeenCalledTimes(1);
+        const a = onPrinted.mock.calls[0][0];
+        expect(a).toMatchObject({ location: 'webster', copies: 1, source: 'datestickers' });
+        expect(a.recipe.titleEn).toBe('Lettuce');
+        expect(a.shouldAbort).toBeUndefined();
     });
 });

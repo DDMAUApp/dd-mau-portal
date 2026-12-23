@@ -374,6 +374,26 @@ export const BUILD_SHEET_SWEETS_SNACKS = [
     { nameEn: "Fried Shrimp Rolls",      nameEs: "Fried Shrimp Rolls",      descEn: "3 pieces of fried shrimp",                                       descEs: "3 piezas de camarón frito" },
 ];
 
+// 🧁 Baked — cakes, cookies, flan, mousse + their toppings. Andrew
+// 2026-12-22: "add the vegan chocolate cake, tres leches, vegan oatmeal
+// cookies, flan, seasonal mousses and cakes. these make a baked section"
+// (items = the Toast/menu Sweets group). Churros / Sesame Balls stay in
+// 🍪 Fry. The last four are the toppings typed by hand most often on
+// Custom Print (Sep–Dec 2026 print log). TCS use-bys ≤ 6 days, prep day
+// = Day 1. Live list (config/sticker_lists.baked) was written 12-22.
+export const BUILD_SHEET_BAKED = [
+    { nameEn: "Vegan Chocolate Cake",          nameEs: "Pastel de Chocolate Vegano",          descEn: "Plant-based chocolate cake",              descEs: "Pastel de chocolate vegano",                  shelfLifeDays: 5 },
+    { nameEn: "Tres Leches Cake",              nameEs: "Pastel Tres Leches",                  descEn: "Three-milk soaked cake — keep cold",      descEs: "Pastel de tres leches — mantener frío",       shelfLifeDays: 4 },
+    { nameEn: "Viet Coffee Tres Leches Cake",  nameEs: "Pastel Tres Leches de Café Vietnamita", descEn: "Tres leches with Viet coffee — keep cold", descEs: "Tres leches con café vietnamita — mantener frío", shelfLifeDays: 4 },
+    { nameEn: "Vegan Iced Oatmeal Cookies",    nameEs: "Galletas de Avena Glaseadas Veganas", descEn: "Plant-based — 3 per order",               descEs: "Veganas — 3 por orden",                       shelfLifeDays: 5 },
+    { nameEn: "Flan",                          nameEs: "Flan",                                descEn: "Egg + milk custard — keep cold",          descEs: "Flan de huevo y leche — mantener frío",       shelfLifeDays: 5 },
+    { nameEn: "Seasonal Mousse",               nameEs: "Mousse de Temporada",                 descEn: "Rotating flavor — keep cold",             descEs: "Sabor de temporada — mantener frío",          shelfLifeDays: 3 },
+    { nameEn: "Vegan Chocolate Icing",         nameEs: "Glaseado de Chocolate Vegano",        descEn: "For the vegan chocolate cake",            descEs: "Para el pastel de chocolate vegano",          shelfLifeDays: 5 },
+    { nameEn: "Clear Caramel",                 nameEs: "Caramelo Claro",                      descEn: "Flan caramel",                            descEs: "Caramelo para flan",                          shelfLifeDays: 6 },
+    { nameEn: "Tres Leches Syrup",             nameEs: "Jarabe Tres Leches",                  descEn: "Milk soak for tres leches — keep cold",   descEs: "Leche para remojar — mantener frío",          shelfLifeDays: 3 },
+    { nameEn: "Sweetened Condensed Milk",      nameEs: "Leche Condensada",                    descEn: "Opened can — keep cold",                  descEs: "Lata abierta — mantener frío",                shelfLifeDays: 5 },
+];
+
 // Drinks — prep-ahead beverages, foams + popping boba that get a date
 // sticker. Andrew 2026-06-25. Descriptions left blank (editable in-app).
 export const BUILD_SHEET_DRINKS = [

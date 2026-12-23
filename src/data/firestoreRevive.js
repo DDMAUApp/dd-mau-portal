@@ -354,6 +354,9 @@ export function markInteraction() { _lastInteractionAt = Date.now(); }
 export function isInputBusy() {
     const el = typeof document !== 'undefined' ? document.activeElement : null;
     if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return true;
+    // 2026-12-22: stickers still waiting in this phone's print line — a
+    // reload now would drop them (labelPrinting publishes the count).
+    if ((Number(globalThis.__ddmauPrintsPending) || 0) > 0) return true;
     return Date.now() - _lastInteractionAt < INTERACTION_IDLE_MS;
 }
 export async function waitInputIdle(capMs = 60_000) {
