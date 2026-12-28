@@ -264,7 +264,7 @@ export const MANUAL_ARTICLES = [
         id: 'special-request', cat: 'checks', source: 'manual', page: 6, perm: '3.25 (open item)',
         title: ['Special request (sauce on side) or a one-time open item', 'Petición especial (salsa aparte) o un artículo abierto de una vez'],
         path: ['Select the item › Special Request', 'Escoge el platillo › Special Request'],
-        keywords: ['special request', 'on the side', 'no onions', 'note', 'open item', 'custom item', 'not on menu', 'peticion especial', 'aparte', 'sin cebolla', 'articulo abierto'],
+        keywords: ['special request', 'on the side', 'no onions', 'note', 'open item', 'custom item', 'not on menu', 'price override', 'open price', 'custom price', 'peticion especial', 'aparte', 'sin cebolla', 'articulo abierto'],
         steps: [
             ['Use a set-up modifier first if one exists.', 'Primero usa un modificador ya configurado si existe.'],
             ['Otherwise select the item › Special Request › type clear text ("Sauce on side") › approved price if needed › Add request.', 'Si no, escoge el platillo › Special Request › escribe claro ("Salsa aparte") › precio aprobado si hace falta › Add request.'],
@@ -277,7 +277,7 @@ export const MANUAL_ARTICLES = [
         id: 'dining-option', cat: 'checks', source: 'manual', page: 6,
         title: ['Change dine-in to takeout (dining option)', 'Cambiar de comer aquí a para llevar (opción)'],
         path: ['Check ••• › Dining option', 'Cuenta ••• › Dining option'],
-        keywords: ['dining option', 'dine in', 'takeout', 'take out', 'to go', 'para llevar', 'comer aqui'],
+        keywords: ['dining option', 'dine in', 'takeout', 'take out', 'to go', 'para llevar', 'comer aqui', 'order type', 'change order type', 'tipo de orden'],
         steps: [
             ['Open the check\'s three dots (•••) › Dining option.', 'Abre los tres puntos de la cuenta (•••) › Dining option.'],
             ['Select the new option and confirm if the order was already sent.', 'Escoge la nueva opción y confirma si la orden ya se había mandado.'],
@@ -486,7 +486,7 @@ export const MANUAL_ARTICLES = [
         id: 'tip-adjust', cat: 'payments', source: 'manual', page: 8,
         title: ['Fix a tip on a card payment', 'Corregir una propina en un pago con tarjeta'],
         path: ['Check › Pay › select payment › Tip', 'Cuenta › Pay › escoge el pago › Tip'],
-        keywords: ['tip', 'wrong tip', 'adjust tip', 'edit tip', 'tip field', 'propina', 'corregir propina', 'change tip', 'cambiar propina'],
+        keywords: ['tip', 'wrong tip', 'adjust tip', 'edit tip', 'tip field', 'propina', 'corregir propina', 'change tip', 'cambiar propina', 'add tip', 'add a tip', 'tip after', 'tip after paid', 'agregar propina'],
         steps: [
             ['Verify what the guest wanted.', 'Confirma lo que quería el cliente.'],
             ['In Pay select the correct payment and the Tip field. Enter the corrected tip.', 'En Pay escoge el pago correcto y el campo Tip. Escribe la propina correcta.'],
@@ -728,7 +728,7 @@ export const MANUAL_ARTICLES = [
     // ── 86 & MENU ───────────────────────────────────────────────────────
     {
         id: 'catering-order', cat: 'catering', source: 'starter',
-        title: ['Take a catering order', 'Tomar un pedido de catering'],
+        title: ['Take a catering or big party order', 'Tomar un pedido de catering o de fiesta grande'],
         path: ['DD Mau app › Orders › Catering', 'App de DD Mau › Pedidos › Catering'],
         keywords: ['catering', 'cater', 'catering order', 'big order', 'party', 'party order', 'large order', 'event', 'trays', 'tray', 'office lunch', 'bandeja', 'bandejas', 'fiesta', 'evento', 'pedido grande'],
         steps: [
@@ -908,8 +908,8 @@ export const MANUAL_ARTICLES = [
     },
     {
         id: 'forgot-clockout', cat: 'staff', source: 'starter',
-        title: ['Someone forgot to clock in or out', 'Alguien olvidó marcar su entrada o salida'],
-        keywords: ['clock in', 'clock out', 'forgot', 'time clock', 'time cards', 'punch', 'hours', 'break', 'marcar entrada', 'marcar salida', 'olvido', 'horas'],
+        title: ['Someone forgot to clock in or out (fix a timecard)', 'Alguien olvidó marcar su entrada o salida (corregir horas)'],
+        keywords: ['clock in', 'clock out', 'forgot', 'time clock', 'time cards', 'punch', 'hours', 'break', 'timecard', 'time card', 'fix timecard', 'edit timecard', 'employee', 'clock someone out', 'marcar entrada', 'marcar salida', 'olvido', 'horas'],
         steps: [
             ['Still here? Have them clock in/out now with their own passcode.', '¿Sigue aquí? Que marque ahora con su propio código.'],
             ['Already gone or wrong time? Manager Activities › Time Cards — fix the entry with the real time if your access allows.', '¿Ya se fue o la hora está mal? Manager Activities › Time Cards — corrige con la hora real si tu acceso lo permite.'],
@@ -957,7 +957,7 @@ const SYNONYMS = [
     ['drawer', 'caja', 'cash', 'efectivo', 'till', 'register'],
     ['tip', 'tips', 'propina', 'propinas', 'gratuity'],
     ['card', 'tarjeta', 'reader', 'lector', 'chip', 'swipe'],
-    ['clock', 'punch', 'marcar', 'timecard', 'hours', 'horas', 'shift'],
+    ['clock', 'punch', 'timecard', 'hours', 'horas', 'shift'],
     ['frozen', 'stuck', 'congelada', 'restart', 'reboot', 'reiniciar', 'froze', 'slow'],
     ['gift', 'regalo', 'giftcard'],
     ['split', 'dividir', 'separate', 'separar'],
