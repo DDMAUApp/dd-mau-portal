@@ -8,6 +8,7 @@ import {
     searchManual, getArticle, queryTokens,
 } from '../data/toastManual';
 import { useAiSearch } from '../data/aiSearch';
+import { logMiss, loadMisses, clearMiss, missKey } from '../data/toastHelpMisses';
 
 const CAT_BY_ID = Object.fromEntries(MANUAL_CATEGORIES.map(c => [c.id, c]));
 
@@ -112,7 +113,61 @@ function ArticleView({ a, L, isEn, onBack, onOpen }) {
     );
 }
 
-export default function ToastHelp({ language }) {
+// Owner-only: questions managers searched that found nothing.
+function MissesList({ isEn }) {
+    const [open, setOpen] = useState(false);
+    const [rows, setRows] = useState(null);
+    const [err, setErr] = useState(false);
+    useEffect(() => {
+        if (!open) return;
+        let alive = true;
+        setErr(false);
+        loadMisses().then(r => { if (alive) setRows(r); }).catch(() => { if (alive) setErr(true); });
+        return () => { alive = false; };
+    }, [open]);
+    const remove = async (id) => {
+        setRows(r => (r || []).filter(x => x.id !== id));
+        try { await clearMiss(id); } catch { /* reappears on next open */ }
+    };
+    const when = (ts) => {
+        const d = ts?.toDate?.();
+        return d ? d.toLocaleDateString(isEn ? 'en-US' : 'es-US', { month: 'short', day: 'numeric' }) : '';
+    };
+    return (
+        <div className="mt-6 rounded-2xl border border-dashed border-dd-line bg-white overflow-hidden">
+            <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
+                className="w-full flex items-center gap-3 px-3 py-3 text-left">
+                <span className="text-xl" aria-hidden>🔎</span>
+                <span className="flex-1">
+                    <span className="block text-sm font-black text-dd-text">{isEn ? 'Searches with no answer' : 'Búsquedas sin respuesta'}</span>
+                    <span className="block text-[11px] text-dd-text-2">{isEn ? 'Owners only — what managers looked for and didn\'t find' : 'Solo dueños — lo que buscaron y no encontraron'}</span>
+                </span>
+                <ChevronRight size={16} className={`text-dd-text-2 transition-transform ${open ? 'rotate-90' : ''}`} />
+            </button>
+            {open && (
+                <div className="border-t border-dd-line">
+                    {err && <div className="px-3 py-3 text-sm text-red-700">{isEn ? 'Could not load. Try again.' : 'No se pudo cargar. Intenta otra vez.'}</div>}
+                    {!err && rows === null && <div className="px-3 py-3 text-sm text-dd-text-2">{isEn ? 'Loading…' : 'Cargando…'}</div>}
+                    {!err && rows && rows.length === 0 && <div className="px-3 py-3 text-sm text-dd-text-2">{isEn ? 'Nothing yet.' : 'Nada todavía.'}</div>}
+                    {!err && rows && rows.map(r => (
+                        <div key={r.id} className="flex items-center gap-2 px-3 py-2 border-b border-dd-line last:border-b-0">
+                            <div className="flex-1 min-w-0">
+                                <div className="text-sm font-bold text-dd-text break-words">“{r.q}”</div>
+                                <div className="text-[11px] text-dd-text-2">
+                                    {(r.count || 1)}× · {when(r.lastAt)}{r.lastBy ? ` · ${r.lastBy}` : ''}
+                                </div>
+                            </div>
+                            <button type="button" onClick={() => remove(r.id)} aria-label={isEn ? 'Clear' : 'Borrar'}
+                                className="p-2 text-dd-text-2 active:scale-95"><X size={16} /></button>
+                        </div>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+}
+
+export default function ToastHelp({ language, staffName = '', isOwner = false }) {
     const isEn = language !== 'es';
     const L = (pair) => (Array.isArray(pair) ? (isEn ? pair[0] : (pair[1] || pair[0])) : pair);
     const [query, setQuery] = useState('');
@@ -133,6 +188,21 @@ export default function ToastHelp({ language }) {
         const have = new Set(results.map(r => r.article.id));
         return matchingIds.map(getArticle).filter(a => a && !have.has(a.id));
     }, [matchingIds, results]);
+
+    // Save questions that found nothing (not even the AI), once the manager
+    // stops typing — so the owner can add a how-to for them.
+    const loggedRef = useRef(new Set());
+    const noAnswer = hasQuery && results.length === 0 && aiResults.length === 0 && !aiLoading;
+    useEffect(() => {
+        if (!noAnswer) return;
+        const key = missKey(query);
+        if (!key || loggedRef.current.has(key)) return;
+        const t = setTimeout(() => {
+            loggedRef.current.add(key);
+            logMiss({ query, staffName, language }).catch(() => { loggedRef.current.delete(key); });
+        }, 2500);
+        return () => clearTimeout(t);
+    }, [noAnswer, query, staffName, language]);
 
     const article = openId ? getArticle(openId) : null;
     const open = (id) => setOpenId(id);
@@ -233,6 +303,7 @@ export default function ToastHelp({ language }) {
                             </div>
                         </>
                     )}
+                    {isOwner && !hasQuery && <MissesList isEn={isEn} />}
                     <p className="mt-6 text-[11px] text-dd-text-2 text-center">
                         {L(OWNER_LINE)}
                         <span className="block mt-1">{MANUAL_EDITION}</span>

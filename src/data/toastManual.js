@@ -31,6 +31,7 @@ export const MANUAL_CATEGORIES = [
     { id: 'discounts',   icon: '🏷', en: 'Discounts, comps & tax',        es: 'Descuentos, cortesías e impuestos' },
     { id: 'giftcards',   icon: '🎁', en: 'Gift cards & rewards',          es: 'Tarjetas de regalo y recompensas' },
     { id: 'online',      icon: '🛍', en: 'Pickup, phone & delivery',      es: 'Para recoger, teléfono y entregas' },
+    { id: 'catering',    icon: '🎉', en: 'Catering',                      es: 'Catering' },
     { id: 'menu',        icon: '🚫', en: '86 & menu buttons',             es: '86 y botones del menú' },
     { id: 'devices',     icon: '📶', en: 'Offline, terminals & readers',  es: 'Sin internet, terminales y lectores' },
     { id: 'cash',        icon: '💵', en: 'Cash drawer',                   es: 'Caja de efectivo' },
@@ -647,6 +648,21 @@ export const MANUAL_ARTICLES = [
         warn: ['Can\'t find it? Check Scheduled, Needs Approval, Active, Order Ready AND Completed. Verify the location and confirmation with the guest. Search the payment before entering any replacement order.', '¿No la encuentras? Revisa Scheduled, Needs Approval, Active, Order Ready Y Completed. Confirma la sucursal y la confirmación con el cliente. Busca el pago antes de hacer otra orden.'],
     },
     {
+        id: 'find-scheduled', cat: 'online', source: 'manual', page: 16,
+        title: ['See scheduled orders / find an order that is not showing up', 'Ver órdenes programadas / encontrar una orden que no aparece'],
+        path: ['Toast logo › Orders Hub › Scheduled', 'Logo de Toast › Orders Hub › Scheduled'],
+        keywords: ['scheduled', 'scheduled orders', 'scheduled order', 'future orders', 'order for later', 'order for tomorrow', 'tomorrow', 'not showing up', 'cant find order', 'missing order', 'where is the order', 'lost order', 'ordenes programadas', 'orden para mañana', 'no aparece', 'no encuentro la orden'],
+        steps: [
+            ['Ask where the guest ordered (register, website, phone, DoorDash/Uber), which DD Mau location they picked, the name, the confirmation and the pickup time.', 'Pregunta dónde ordenó el cliente (caja, página web, teléfono, DoorDash/Uber), qué sucursal de DD Mau escogió, el nombre, la confirmación y la hora de recoger.'],
+            ['Future orders: Toast logo › Orders Hub › Scheduled. Tap the order to see the pickup time and food.', 'Órdenes para después: Logo de Toast › Orders Hub › Scheduled. Toca la orden para ver la hora y la comida.'],
+            ['Not there? Check every Orders Hub tab: Scheduled, Needs Approval, Active, Order Ready and Completed.', '¿No está? Revisa cada pestaña de Orders Hub: Scheduled, Needs Approval, Active, Order Ready y Completed.'],
+            ['Still not there: Quick Order › All checks (Open, Paid and Closed). An older order: Manager Activities › Find Checks and search the pickup date (the fulfillment date), name or the card\'s last four.', 'Si no aparece: Quick Order › All checks (Open, Paid y Closed). Una orden más vieja: Manager Activities › Find Checks y busca la fecha de recoger, el nombre o los últimos cuatro de la tarjeta.'],
+            ['Make sure it was not placed at the OTHER DD Mau location. Call that store before promising anything.', 'Asegúrate de que no la hicieron en la OTRA sucursal de DD Mau. Llama a esa tienda antes de prometer nada.'],
+            ['Search the payment before you enter a replacement order, so the guest is not charged twice.', 'Busca el pago antes de meter una orden de reemplazo, para no cobrarle dos veces al cliente.'],
+        ],
+        tips: [['Fire Now sends a scheduled order to the kitchen right away — only when you mean to start cooking.', 'Fire Now manda una orden programada a la cocina en ese momento — solo cuando de verdad quieras empezar a cocinar.']],
+    },
+    {
         id: 'phone-pickup', cat: 'online', source: 'manual', page: 23,
         title: ['Take a phone order for pickup (now or later)', 'Tomar una orden por teléfono para recoger (ahora o más tarde)'],
         path: ['Quick Order › Dining option › Takeout / Pickup', 'Quick Order › Dining option › Takeout / Pickup'],
@@ -710,6 +726,39 @@ export const MANUAL_ARTICLES = [
     },
 
     // ── 86 & MENU ───────────────────────────────────────────────────────
+    {
+        id: 'catering-order', cat: 'catering', source: 'starter',
+        title: ['Take a catering order', 'Tomar un pedido de catering'],
+        path: ['DD Mau app › Orders › Catering', 'App de DD Mau › Pedidos › Catering'],
+        keywords: ['catering', 'cater', 'catering order', 'big order', 'party', 'party order', 'large order', 'event', 'trays', 'tray', 'office lunch', 'bandeja', 'bandejas', 'fiesta', 'evento', 'pedido grande'],
+        steps: [
+            ['Catering orders are taken in the DD Mau app, not rung on the register. Open Orders › Catering.', 'Los pedidos de catering se toman en la app de DD Mau, no en la caja. Abre Pedidos › Catering.'],
+            ['Customer: pick the store, Pickup or Delivery, then name, phone, event date, time and how many guests.', 'Cliente: escoge la tienda, Recogida o Entrega, luego nombre, teléfono, fecha del evento, hora y cuántas personas.'],
+            ['Delivery: type the full address and the miles from the store. The delivery fee fills in from the miles.', 'Entrega: escribe la dirección completa y las millas desde la tienda. La tarifa de entrega sale de las millas.'],
+            ['Tap Next → Menu and add the trays. Anything not on the list goes in Custom Item (name + price).', 'Toca Siguiente → Menú y agrega las bandejas. Lo que no está en la lista va en Artículo Personalizado (nombre + precio).'],
+            ['Review: plates and utensils, Special Notes (write any allergy here), and Exempt only if they gave a tax-exempt form.', 'Resumen: platos y cubiertos, Notas Especiales (escribe aquí cualquier alergia) y Exento solo si dieron su forma de exención.'],
+            ['Tap Submit. If it asks "Are you sure?", the order breaks a catering rule (blacked-out day, outside the delivery times, too far, under the minimum). Tap Go back unless a manager OKs it.', 'Toca Enviar. Si pregunta "¿Seguro?", el pedido rompe una regla de catering (día bloqueado, fuera de horario, muy lejos, menos del mínimo). Toca Volver a menos que un gerente lo apruebe.'],
+            ['To print it or change it later: History › tap the order › Print or Edit Order.', 'Para imprimirlo o cambiarlo después: Historial › toca el pedido › Imprimir o Editar Pedido.'],
+        ],
+        tips: [
+            ['History shows "Not in Toast yet" until the Toast invoice for it exists, then "✓ In Toast #…". Amber means the app and Toast disagree — tap it to see what is different.', 'El Historial dice "No está en Toast" hasta que exista la factura de Toast, luego "✓ En Toast #…". Ámbar significa que la app y Toast no coinciden — tócalo para ver qué es diferente.'],
+            ['A small pickup for later today? Ring it as a normal scheduled pickup instead.', '¿Un pedido pequeño para recoger hoy más tarde? Márcalo como pedido programado normal.'],
+        ],
+        warn: ['Never promise a blacked-out day or a delivery past the limit without the owner.', 'Nunca prometas un día bloqueado ni una entrega fuera del límite sin el dueño.'],
+    },
+    {
+        id: 'catering-change', cat: 'catering', source: 'starter',
+        title: ['Change a catering order after it was taken', 'Cambiar un pedido de catering ya tomado'],
+        path: ['DD Mau app › Orders › Catering › History', 'App de DD Mau › Pedidos › Catering › Historial'],
+        keywords: ['change catering', 'edit catering', 'catering change', 'more guests', 'add tray', 'catering not in toast', 'catering mismatch', 'cambiar catering', 'editar catering'],
+        steps: [
+            ['Open Orders › Catering › History and tap the order.', 'Abre Pedidos › Catering › Historial y toca el pedido.'],
+            ['Tap Edit Order, make the change, then Update Order.', 'Toca Editar Pedido, haz el cambio y luego Actualizar Pedido.'],
+            ['The Toast invoice does not change by itself. Tell whoever made the invoice so it gets the same change.', 'La factura de Toast no cambia sola. Avísale a quien hizo la factura para que haga el mismo cambio.'],
+            ['Check the badge on the order: green ✓ In Toast means they match; amber lists what is still different.', 'Revisa la etiqueta del pedido: verde ✓ En Toast significa que coinciden; ámbar dice qué sigue diferente.'],
+        ],
+        tips: [['Wrong Toast invoice matched? Open the order and tap "Not this one, unlink", then "Link a Toast invoice".', '¿Se enlazó la factura equivocada? Abre el pedido y toca "No es este, desenlazar", luego "Enlazar una factura de Toast".']],
+    },
     {
         id: 'eighty-six', cat: 'menu', source: 'manual', page: 18, perm: '5.2 / 5.1',
         title: ['86 an item (out of stock), limited quantity, or back in stock', 'Poner en 86 (agotado), cantidad limitada o regresar a disponible'],
@@ -884,7 +933,7 @@ export function normalizeText(s) {
         .trim();
 }
 
-const STOP = new Set(('how do i a an the to my of on in for is it can we you what when where why with from at this that ' +
+const STOP = new Set(('how do i a an the to my of on in for is are it can we you what when where why with from at this that ' +
     'and or be get got fix make need want wants help please do does there one some someone just customer guest ' +
     'como hago hacer un una el la los las de del para que se en es mi por con lo al y o no not').split(/\s+/));
 

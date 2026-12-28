@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { MANUAL_ARTICLES, MANUAL_CATEGORIES, QUICK_QUESTIONS, searchManual } from './toastManual';
 import { canViewPosHelp } from './staff';
 
@@ -43,6 +43,11 @@ describe('Toast Help search', () => {
         ['sin internet', 'offline-mode'],
         ['reimprimir ticket de cocina', 'reprint-kitchen'],
         ['give a discount', 'discount'],
+        ['catering order', 'catering-order'],
+        ['change a catering order', 'catering-change'],
+        ['scheduled order', 'find-scheduled'],
+        ['order not showing up', 'find-scheduled'],
+        ['order for tomorrow', 'find-scheduled'],
         ['tap to pay not working', 'card-reader'],
         ['how do i call toast', 'call-toast'],
         ['change tip', 'tip-adjust'],
@@ -94,5 +99,18 @@ describe('canViewPosHelp', () => {
         expect(canViewPosHelp({ id: 999, role: 'Manager', posHelpAccess: true })).toBe(true);
         expect(canViewPosHelp({ id: 40 })).toBe(true);
         expect(canViewPosHelp({ id: 40, posHelpAccess: false })).toBe(false);
+    });
+});
+
+import { missKey } from './toastHelpMisses';
+vi.mock('../firebase', () => ({ db: {} }));
+describe('toast help misses key', () => {
+    it('same question typed differently shares a key', () => {
+        expect(missKey('Printer jam?')).toBe(missKey('  printer   JAM '));
+        expect(missKey('printer jam')).toBe('printer_jam');
+    });
+    it('skips tiny searches and never makes a path', () => {
+        expect(missKey('ab')).toBeNull();
+        expect(missKey('a/b/c/d/e')).not.toMatch(/\//);
     });
 });
