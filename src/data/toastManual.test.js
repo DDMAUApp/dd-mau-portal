@@ -42,6 +42,19 @@ describe('Toast Help search', () => {
         ['la impresora no imprime', 'printer-offline'],
         ['sin internet', 'offline-mode'],
         ['reimprimir ticket de cocina', 'reprint-kitchen'],
+        ['give a discount', 'discount'],
+        ['tap to pay not working', 'card-reader'],
+        ['how do i call toast', 'call-toast'],
+        ['change tip', 'tip-adjust'],
+        ['card declined', 'card-declined'],
+        ['driver never came', 'where-driver'],
+        ['delivery address wrong', 'phone-delivery'],
+        ['mark order ready', 'orders-hub'],
+        ['refund doordash order', 'refund-marketplace'],
+        ['forgot passcode', 'switch-user'],
+        ['como anulo un platillo', 'void-item'],
+        ['descuento de empleado', 'discount'],
+        ['repartidor tarde', 'where-driver'],
     ])('"%s" → %s', (q, id) => {
         expect(top(q)).toBe(id);
     });

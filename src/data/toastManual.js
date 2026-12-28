@@ -66,8 +66,8 @@ export const MANUAL_ARTICLES = [
     },
     {
         id: 'guest-left-unpaid', cat: 'counter', source: 'manual', page: 22,
-        title: ['Guest left without paying / card declined after the ticket printed', 'El cliente se fue sin pagar / tarjeta rechazada después de imprimir el ticket'],
-        keywords: ['left without paying', 'walked out', 'unpaid', 'dine and dash', 'declined after printing', 'card declined', 'se fue sin pagar', 'no pago', 'rechazada'],
+        title: ['Guest left without paying / payment failed after the ticket printed', 'El cliente se fue sin pagar / el pago falló después de imprimir el ticket'],
+        keywords: ['left without paying', 'walked out', 'walk out', 'unpaid', 'dine and dash', 'declined after printing', 'se fue sin pagar', 'no pago'],
         steps: [
             ['Card declined after printing: ask the line to HOLD the order. Check Pay for a partial approval and collect only the remaining amount. Uncertain result? Check the original device and its queue first (see "Toast is offline").', 'Tarjeta rechazada después de imprimir: pide a la línea que DETENGA la orden. Revisa en Pay si se aprobó una parte y cobra solo lo que falta. ¿No está claro? Revisa primero la terminal original y su cola (ve "Toast está sin internet").'],
             ['Guest left without paying: hold any remaining bags. Check for other payments and duplicate checks.', 'El cliente se fue sin pagar: guarda las bolsas que queden. Revisa si hay otros pagos o cuentas duplicadas.'],
@@ -93,7 +93,7 @@ export const MANUAL_ARTICLES = [
     {
         id: 'expo-missing-order', cat: 'counter', source: 'manual', page: 27,
         title: ['Find a missing order or ticket before cooking (expo)', 'Encontrar una orden o ticket que falta antes de cocinar (expo)'],
-        keywords: ['missing order', 'no ticket', 'expo', 'cant find order', 'ticket missing', 'canceled after printing', 'orden perdida', 'falta ticket', 'no encuentro la orden'],
+        keywords: ['missing order', 'no ticket', 'expo', 'cant find order', 'ticket missing', 'canceled after printing', 'orden perdida', 'falta ticket', 'no encuentro la orden', 'not showing up', 'didnt show up', 'never came in', 'didnt print', 'no slip'],
         steps: [
             ['Assign ONE person to coordinate the register, cooks and pickup shelf. Use the same check number from the first call to the last bag.', 'Pon a UNA persona a coordinar la caja, los cocineros y la repisa. Usa el mismo número de cuenta de principio a fin.'],
             ['No match on this terminal: ask for the confirmation, location, channel and promised time. Check All checks and every Orders Hub tab. Verify it wasn\'t the OTHER DD Mau location. Contact that store or the partner before promising a transfer or charging again.', 'No aparece en esta terminal: pide la confirmación, sucursal, canal y hora prometida. Revisa All checks y cada pestaña de Orders Hub. Confirma que no fue en la OTRA sucursal de DD Mau. Contacta esa sucursal o la app antes de prometer algo o cobrar otra vez.'],
@@ -176,7 +176,7 @@ export const MANUAL_ARTICLES = [
         id: 'printer-offline', cat: 'printers', source: 'manual', page: 3,
         title: ['Fix an offline printer — which printer is offline?', 'Arreglar una impresora fuera de línea — ¿cuál impresora es?'],
         path: ['Main menu › Setup › Printer Setup › Refresh', 'Menú principal › Setup › Printer Setup › Refresh'],
-        keywords: ['printer', 'offline', 'not printing', 'kitchen printer', 'receipt printer', 'printer setup', 'device status', 'queue', 'impresora', 'no imprime', 'fuera de linea'],
+        keywords: ['printer', 'offline', 'not printing', 'kitchen printer', 'receipt printer', 'printer setup', 'device status', 'queue', 'impresora', 'no imprime', 'fuera de linea', 'not working', 'printer down', 'receipt printer not working', 'kitchen printer not working'],
         steps: [
             ['First ask: is it one item, one station, one register, or EVERY device? If several devices show Offline Mode, go to "Toast is offline" instead — don\'t touch cables.', 'Primero pregunta: ¿es un platillo, una estación, una caja o TODOS los aparatos? Si varios aparatos dicen Offline Mode, ve a "Toast está sin internet" — no toques cables.'],
             ['On the register that placed the order: Setup › Printer Setup › Refresh. Find the printer for that station and read Connected or Offline.', 'En la caja que mandó la orden: Setup › Printer Setup › Refresh. Busca la impresora de esa estación y mira si dice Connected u Offline.'],
@@ -238,7 +238,7 @@ export const MANUAL_ARTICLES = [
     },
     {
         id: 'reprint-receipt', cat: 'checks', source: 'manual', page: 5,
-        title: ['Give the guest a receipt copy (print, text or email)', 'Darle al cliente una copia del recibo (imprimir, mensaje o correo)'],
+        title: ['Reprint or resend a guest receipt (print, text or email)', 'Reimprimir o reenviar el recibo del cliente (imprimir, mensaje o correo)'],
         path: ['All checks › select check › Pay ($) › Receipt', 'All checks › escoge la cuenta › Pay ($) › Receipt'],
         keywords: ['receipt', 'copy', 'reprint receipt', 'email receipt', 'text receipt', 'itemized', 'recibo', 'copia', 'correo', 'mensaje'],
         steps: [
@@ -287,7 +287,7 @@ export const MANUAL_ARTICLES = [
     {
         id: 'add-item-paid', cat: 'checks', source: 'manual', page: 22,
         title: ['Guest already paid and wants one more thing (add to a closed order)', 'El cliente ya pagó y quiere algo más (agregar a una orden cerrada)'],
-        keywords: ['add item', 'closed check', 'paid check', 'closed account', 'one more item', 'forgot item', 'wants a drink', 'add on after paying', 'agregar', 'cuenta cerrada', 'cuenta pagada', 'se le olvido', 'quiere una bebida'],
+        keywords: ['add item', 'closed check', 'paid check', 'closed account', 'one more item', 'forgot item', 'wants a drink', 'add on after paying', 'agregar', 'cuenta cerrada', 'cuenta pagada', 'se le olvido', 'quiere una bebida', 'reopen', 'reopen check', 'reabrir'],
         steps: [
             ['Confirm the first sale went through.', 'Confirma que la primera venta sí pasó.'],
             ['Start a SEPARATE Quick Order for only the new item (e.g. the drink). Use the same pickup name.', 'Empieza una Quick Order APARTE solo con lo nuevo (ej. la bebida). Usa el mismo nombre.'],
@@ -448,7 +448,7 @@ export const MANUAL_ARTICLES = [
     {
         id: 'refund-marketplace', cat: 'refunds', source: 'manual', page: 17,
         title: ['DoorDash / Uber Eats / Grubhub refund', 'Reembolso de DoorDash / Uber Eats / Grubhub'],
-        keywords: ['doordash', 'uber eats', 'grubhub', 'marketplace', 'third party', 'delivery refund', 'app refund', 'reembolso de app', 'terceros'],
+        keywords: ['doordash', 'uber eats', 'grubhub', 'marketplace', 'third party', 'delivery refund', 'app refund', 'reembolso de app', 'terceros', 'doordash order', 'uber eats order', 'app order', 'refund doordash', 'refund uber'],
         steps: [
             ['Ask who took the payment. An order placed and paid in a marketplace app is refunded by that partner, not Toast.', 'Pregunta quién cobró. Una orden pagada en una app de terceros la reembolsa esa app, no Toast.'],
             ['Direct the guest to Help in the original app. Contact partner support for changes.', 'Dile al cliente que use Ayuda en la app donde pidió. Para cambios contacta el soporte de esa app.'],
@@ -485,7 +485,7 @@ export const MANUAL_ARTICLES = [
         id: 'tip-adjust', cat: 'payments', source: 'manual', page: 8,
         title: ['Fix a tip on a card payment', 'Corregir una propina en un pago con tarjeta'],
         path: ['Check › Pay › select payment › Tip', 'Cuenta › Pay › escoge el pago › Tip'],
-        keywords: ['tip', 'wrong tip', 'adjust tip', 'edit tip', 'tip field', 'propina', 'corregir propina'],
+        keywords: ['tip', 'wrong tip', 'adjust tip', 'edit tip', 'tip field', 'propina', 'corregir propina', 'change tip', 'cambiar propina'],
         steps: [
             ['Verify what the guest wanted.', 'Confirma lo que quería el cliente.'],
             ['In Pay select the correct payment and the Tip field. Enter the corrected tip.', 'En Pay escoge el pago correcto y el campo Tip. Escribe la propina correcta.'],
@@ -535,7 +535,7 @@ export const MANUAL_ARTICLES = [
         id: 'discount', cat: 'discounts', source: 'manual', page: 11, perm: '3.1',
         title: ['Comp a dish or apply a discount / promotion', 'Dar cortesía o poner un descuento / promoción'],
         path: ['Select line › Discount Item  —  or  check ••• › Discount', 'Escoge la línea › Discount Item  —  o  cuenta ••• › Discount'],
-        keywords: ['discount', 'comp', 'free', 'promo', 'promotion', 'coupon', 'employee meal', 'percent off', 'descuento', 'cortesia', 'gratis', 'promocion', 'cupon'],
+        keywords: ['discount', 'comp', 'free', 'promo', 'promotion', 'coupon', 'employee meal', 'percent off', 'descuento', 'cortesia', 'gratis', 'promocion', 'cupon', 'employee discount', 'descuento de empleado', 'comida de empleado'],
         steps: [
             ['One item: select the line › Discount Item (or Discount). Pick the approved discount. Enter dollars or percent only if prompted — check the unit.', 'Un platillo: escoge la línea › Discount Item (o Discount). Escoge el descuento aprobado. Pon dólares o porcentaje solo si lo pide — revisa la unidad.'],
             ['Several items: check\'s three dots › Discount › Select Items, choose only eligible items, then the discount. Whole order: select Entire check.', 'Varios platillos: tres puntos de la cuenta › Discount › Select Items, escoge solo los que aplican y luego el descuento. Toda la orden: Entire check.'],
@@ -637,7 +637,7 @@ export const MANUAL_ARTICLES = [
         id: 'orders-hub', cat: 'online', source: 'manual', page: 16, perm: '1.5',
         title: ['Find or manage a pickup / online order (Orders Hub)', 'Buscar o manejar una orden para recoger / en línea (Orders Hub)'],
         path: ['Toast logo › Orders Hub', 'Logo de Toast › Orders Hub'],
-        keywords: ['orders hub', 'online order', 'pickup order', 'needs approval', 'fire now', 'order ready', 'cant find order', 'orden en linea', 'para recoger', 'no encuentro la orden'],
+        keywords: ['orders hub', 'online order', 'pickup order', 'needs approval', 'fire now', 'order ready', 'cant find order', 'orden en linea', 'para recoger', 'no encuentro la orden', 'order ready', 'mark ready', 'ready', 'fire now', 'not showing', 'didnt come through'],
         steps: [
             ['Ask where the guest ordered and which DD Mau location they picked. Check the pickup time before sending anything to the kitchen.', 'Pregunta dónde pidió el cliente y qué sucursal de DD Mau escogió. Revisa la hora antes de mandar algo a la cocina.'],
             ['Needs approval: Toast logo › Orders Hub › Needs Approval. Review time, food, notes and availability, then Approve.', 'Necesita aprobación: logo de Toast › Orders Hub › Needs Approval. Revisa hora, comida, notas y disponibilidad, luego Approve.'],
@@ -662,7 +662,7 @@ export const MANUAL_ARTICLES = [
         id: 'phone-delivery', cat: 'online', source: 'manual', page: 23,
         title: ['Take a phone order for Toast Delivery', 'Tomar una orden por teléfono con entrega de Toast'],
         path: ['Dining option › Toast Delivery Services', 'Dining option › Toast Delivery Services'],
-        keywords: ['phone delivery', 'delivery by phone', 'toast delivery', 'address', 'driver tip', 'entrega por telefono', 'direccion', 'propina repartidor'],
+        keywords: ['phone delivery', 'delivery by phone', 'toast delivery', 'address', 'driver tip', 'entrega por telefono', 'direccion', 'propina repartidor', 'wrong address', 'address change', 'delivery address', 'change address', 'direccion equivocada'],
         steps: [
             ['Only when phone delivery is enabled and approved at this location.', 'Solo si la entrega por teléfono está activada y aprobada en esta sucursal.'],
             ['Choose the Toast Delivery Services dining option specifically — a generic Delivery button may not request a driver. Enter the phone number, verify the guest, then confirm street, unit, city, ZIP and drop-off instructions.', 'Escoge específicamente la opción Toast Delivery Services — un botón genérico de Delivery puede no pedir repartidor. Escribe el teléfono, confirma al cliente y luego calle, número de depto., ciudad, código postal e instrucciones de entrega.'],
@@ -677,7 +677,7 @@ export const MANUAL_ARTICLES = [
         id: 'where-driver', cat: 'online', source: 'manual', page: 24,
         title: ['Where is the driver? Track, replace or cancel a Toast delivery', '¿Dónde está el repartidor? Rastrear, cambiar o cancelar una entrega de Toast'],
         path: ['Orders Hub › Active or Order Ready › select order', 'Orders Hub › Active u Order Ready › escoge la orden'],
-        keywords: ['driver', 'where is driver', 'late driver', 'redispatch', 'cancel delivery', 'no driver', 'eta', 'doordash drive', 'uber direct', 'repartidor', 'donde esta el repartidor', 'entrega', 'cancelar entrega'],
+        keywords: ['driver', 'where is driver', 'late driver', 'redispatch', 'cancel delivery', 'no driver', 'eta', 'doordash drive', 'uber direct', 'repartidor', 'donde esta el repartidor', 'entrega', 'cancelar entrega', 'never came', 'driver no show', 'late', 'tarde', 'llega tarde', 'repartidor tarde'],
         steps: [
             ['Check the order source: a driver with a DoorDash or Uber bag may be delivering a DD Mau website order. Look for Toast Delivery Services in the order details.', 'Revisa de dónde vino la orden: un repartidor con bolsa de DoorDash o Uber puede estar entregando una orden de la página de DD Mau. Busca Toast Delivery Services en los detalles.'],
             ['Orders Hub › Active or Order Ready › select the order. Match guest, address and check. Note the provider order number for support. Look at delivery status separately from payment status.', 'Orders Hub › Active u Order Ready › escoge la orden. Revisa cliente, dirección y cuenta. Apunta el número de orden del proveedor para soporte. Revisa la entrega aparte del pago.'],
@@ -693,7 +693,7 @@ export const MANUAL_ARTICLES = [
         id: 'marketplace-cancel', cat: 'online', source: 'manual', page: 25,
         title: ['Cancel a DoorDash / Uber Eats order we can\'t make', 'Cancelar una orden de DoorDash / Uber Eats que no podemos hacer'],
         path: ['Order › Update › three dots › Void Order', 'Orden › Update › tres puntos › Void Order'],
-        keywords: ['cancel doordash', 'cancel uber eats', 'marketplace', 'third party', 'cant make order', 'app order', 'grubhub', 'cancelar doordash', 'cancelar uber', 'no podemos hacer', 'orden de app'],
+        keywords: ['cancel doordash', 'cancel uber eats', 'marketplace', 'third party', 'cannot make order', 'app order', 'grubhub', 'cancelar doordash', 'cancelar uber', 'no podemos hacer', 'orden de app'],
         steps: [
             ['Ask "Did you order through DD Mau or through a delivery app?" This is ONLY for a full cancellation of an eligible direct DoorDash or Uber Eats integration order.', 'Pregunta "¿Pidió por DD Mau o por una app de entregas?" Esto es SOLO para cancelar completa una orden de DoorDash o Uber Eats integrada directo.'],
             ['Verify the platform, restaurant, check number and current status. Confirm it\'s an approved full cancellation. Call the prep stations and pull the printed slip and labels.', 'Revisa la plataforma, sucursal, número de cuenta y estado. Confirma que la cancelación completa está aprobada. Avísale a las estaciones y quita el ticket y las etiquetas.'],
@@ -723,7 +723,7 @@ export const MANUAL_ARTICLES = [
         ],
         tips: [
             ['Only tofu is out? Update the tofu options instead of disabling every bowl. Check separate buttons and delivery channels, and recheck when the kitchen restocks.', '¿Solo se acabó el tofu? Cambia las opciones de tofu en vez de apagar todos los bowls. Revisa otros botones y los canales de entrega, y vuelve a revisar cuando la cocina tenga otra vez.'],
-            ['The DD Mau app\'s 86 Board and menu TVs read this from Toast automatically.', 'El Tablero 86 de la app de DD Mau y las teles del menú lo leen de Toast automáticamente.'],
+            ['The DD Mau app\'s 86 Board and menu TVs pick this up from Toast on their own — give it a few minutes.', 'El Tablero 86 de la app de DD Mau y las teles del menú lo toman de Toast solos — dale unos minutos.'],
         ],
         warn: ['Quick Edit changes what EVERY employee can sell. Verify the location and menu group before saving.', 'Quick Edit cambia lo que TODOS pueden vender. Revisa la sucursal y el grupo del menú antes de guardar.'],
     },
@@ -756,6 +756,17 @@ export const MANUAL_ARTICLES = [
         tips: [['Calling Toast? Have the location, device name, time, check number, printer, exact error and what you tried. Device Status › Device shows the device ID and Toast version. Toast Customer Care (US): (617) 682-0225.', '¿Vas a llamar a Toast? Ten la sucursal, nombre del aparato, hora, número de cuenta, impresora, el error exacto y lo que intentaste. Device Status › Device muestra el ID y la versión. Toast Customer Care (EE.UU.): (617) 682-0225.']],
     },
     {
+        id: 'call-toast', cat: 'devices', source: 'manual', page: 19,
+        title: ['Call Toast support (what to have ready)', 'Llamar al soporte de Toast (qué tener listo)'],
+        keywords: ['toast support', 'call toast', 'toast phone number', 'toast care', 'customer care', 'help line', 'soporte de toast', 'llamar a toast', 'telefono de toast'],
+        steps: [
+            ['Toast Customer Care (US): (617) 682-0225.', 'Toast Customer Care (EE.UU.): (617) 682-0225.'],
+            ['Before you call, write down: location, device name, time, check number, printer, the exact error and what you already tried.', 'Antes de llamar apunta: sucursal, nombre del aparato, hora, número de cuenta, impresora, el error exacto y lo que ya intentaste.'],
+            ['Device ID and Toast version: top-right ⋮ › Device Status › Device.', 'ID del aparato y versión de Toast: arriba a la derecha ⋮ › Device Status › Device.'],
+            ['Never give a passcode or a guest\'s full card number over the phone.', 'Nunca des un código ni el número completo de tarjeta de un cliente por teléfono.'],
+        ],
+    },
+    {
         id: 'restart-terminal', cat: 'devices', source: 'starter',
         title: ['Terminal frozen — restart a Toast terminal or handheld', 'Terminal congelada — reiniciar una terminal o handheld de Toast'],
         keywords: ['frozen', 'stuck', 'restart', 'reboot', 'slow', 'black screen', 'handheld', 'congelada', 'reiniciar', 'lenta', 'pantalla negra'],
@@ -768,7 +779,7 @@ export const MANUAL_ARTICLES = [
     {
         id: 'card-reader', cat: 'devices', source: 'starter',
         title: ['Card reader stopped responding', 'El lector de tarjetas dejó de responder'],
-        keywords: ['card reader', 'reader', 'chip', 'tap', 'swipe', 'not reading', 'lector', 'no lee', 'no responde'],
+        keywords: ['card reader', 'reader', 'chip', 'tap', 'swipe', 'not reading', 'lector', 'no lee', 'no responde', 'tap to pay', 'apple pay', 'google pay', 'contactless', 'phone pay', 'wallet', 'tap'],
         steps: [
             ['Locate pending payments FIRST: ⋮ › Device Status › Queues (Credit Card Queue). Don\'t run the card again until you know what went through.', 'PRIMERO busca pagos pendientes: ⋮ › Device Status › Queues (Credit Card Queue). No vuelvas a pasar la tarjeta hasta saber qué pasó.'],
             ['Device Status › Status shows the card reader as Connected or not.', 'Device Status › Status muestra si el lector está Connected o no.'],
@@ -781,7 +792,7 @@ export const MANUAL_ARTICLES = [
     {
         id: 'no-sale', cat: 'cash', source: 'starter', perm: '1.7 / 1.13',
         title: ['Open the cash drawer without a sale (No Sale)', 'Abrir la caja sin venta (No Sale)'],
-        keywords: ['no sale', 'open drawer', 'make change', 'cash drawer', 'abrir caja', 'cambio', 'sin venta'],
+        keywords: ['no sale', 'open drawer', 'make change', 'cash drawer', 'abrir caja', 'cambio', 'sin venta', 'give change', 'change for a bill', 'break a bill'],
         steps: [
             ['On the payment or check screen use No Sale (also in the cash drawer menu). Approve if asked.', 'En la pantalla de pago o de la cuenta usa No Sale (también en el menú de la caja). Aprueba si lo pide.'],
             ['Every No Sale is recorded with your name — only for making change.', 'Cada No Sale queda guardado con tu nombre — solo para dar cambio.'],
@@ -793,7 +804,7 @@ export const MANUAL_ARTICLES = [
         title: ['Pay out cash from the drawer (supplies / petty cash)', 'Sacar efectivo de la caja (compras / gastos)'],
         keywords: ['pay out', 'paid out', 'petty cash', 'take money out', 'supplies', 'sacar dinero', 'gastos', 'compras'],
         steps: [
-            ['Open the cash drawer menu (Cash Management) and pick the drawer.', 'Abre el menú de caja (Cash Management) y escoge la caja.'],
+            ['From the main menu open the cash drawer screen (Cash Drawer / Cash Management) and pick the drawer.', 'Desde el menú principal abre la pantalla de caja (Cash Drawer / Cash Management) y escoge la caja.'],
             ['Tap Pay Out (Cash Out), type the amount and a clear reason ("ice — store run").', 'Toca Pay Out (Cash Out), escribe la cantidad y un motivo claro ("hielo — compra en tienda").'],
             ['Approve, take the cash, and keep the store receipt with the drawer.', 'Aprueba, saca el efectivo y guarda el recibo de la tienda con la caja.'],
         ],
@@ -825,7 +836,7 @@ export const MANUAL_ARTICLES = [
     {
         id: 'missing-button', cat: 'staff', source: 'manual', page: 21,
         title: ['Why is a button missing? (Toast permission numbers)', '¿Por qué falta un botón? (números de permiso de Toast)'],
-        keywords: ['missing button', 'no button', 'cant find button', 'permission', 'access', 'greyed out', 'not allowed', 'falta boton', 'no aparece', 'permiso', 'acceso'],
+        keywords: ['missing button', 'no button', 'cant find button', 'permission', 'access', 'greyed out', 'not allowed', 'falta boton', 'no aparece', 'permiso', 'acceso', 'cant', 'wont let me', 'not allowed', 'no me deja'],
         steps: [
             ['First check the location, order source, business date, payment status and whether the device is online.', 'Primero revisa la sucursal, de dónde vino la orden, la fecha, el pago y si el aparato tiene internet.'],
             ['Still missing? Give the lead the permission number below and the exact screen you\'re on.', '¿Sigue sin aparecer? Dale al encargado el número de permiso de abajo y la pantalla exacta donde estás.'],
@@ -838,7 +849,7 @@ export const MANUAL_ARTICLES = [
     {
         id: 'switch-user', cat: 'staff', source: 'manual', page: 19,
         title: ['Manager approval, passcodes and Switch User', 'Aprobación de gerente, códigos y Switch User'],
-        keywords: ['passcode', 'switch user', 'manager approval', 'swipe card', 'log out', 'login', 'codigo', 'cambiar usuario', 'aprobacion'],
+        keywords: ['passcode', 'switch user', 'manager approval', 'swipe card', 'log out', 'login', 'codigo', 'cambiar usuario', 'aprobacion', 'forgot passcode', 'forgot code', 'no passcode', 'new passcode', 'olvide mi codigo'],
         steps: [
             ['When Toast asks for a manager, enter YOUR passcode or swipe your manager card privately — never share it or let staff use it.', 'Cuando Toast pida un gerente, pon TU código o pasa tu tarjeta de gerente en privado — nunca lo compartas ni dejes que el personal lo use.'],
             ['To change who is on the terminal, tap Switch User at the top — don\'t log the device out (logging out during an outage can lose queued payments).', 'Para cambiar quién usa la terminal, toca Switch User arriba — no cierres la sesión del aparato (cerrar sesión sin internet puede perder pagos en cola).'],
@@ -855,7 +866,6 @@ export const MANUAL_ARTICLES = [
             ['Already gone or wrong time? Manager Activities › Time Cards — fix the entry with the real time if your access allows.', '¿Ya se fue o la hora está mal? Manager Activities › Time Cards — corrige con la hora real si tu acceso lo permite.'],
             ['No access? Write down the name + real times and message the owner in the DD Mau chat the same day.', '¿No tienes acceso? Apunta el nombre y las horas reales y mándale mensaje al dueño en el chat de DD Mau el mismo día.'],
         ],
-        tips: [['The DD Mau app\'s My Hours and Clocked In panel update from Toast after it\'s corrected.', 'Mis Horas y quién está trabajando en la app de DD Mau se actualizan desde Toast después de corregirlo.']],
     },
 ];
 
@@ -875,15 +885,15 @@ export function normalizeText(s) {
 }
 
 const STOP = new Set(('how do i a an the to my of on in for is it can we you what when where why with from at this that ' +
-    'and or be get fix make need want help please do does there one some just ' +
+    'and or be get got fix make need want wants help please do does there one some someone just customer guest ' +
     'como hago hacer un una el la los las de del para que se en es mi por con lo al y o no not').split(/\s+/));
 
 // Words that mean the same thing to a manager. Each token maps to its group.
 const SYNONYMS = [
-    ['refund', 'return', 'refunds', 'reembolso', 'reembolsar', 'devolver', 'devolucion', 'regresar', 'moneyback'],
-    ['printer', 'printers', 'print', 'printing', 'impresora', 'impresoras', 'imprime', 'imprimir', 'ticket', 'tickets'],
+    ['refund', 'return', 'refunds', 'reembolso', 'reembolsar', 'reembolsa', 'reembolse', 'devolver', 'devuelvo', 'devolucion', 'regresar', 'regreso', 'moneyback'],
+    ['printer', 'printers', 'print', 'printing', 'impresora', 'impresoras', 'imprime', 'imprimo', 'imprimir', 'ticket', 'tickets'],
     ['offline', 'internet', 'wifi', 'network', 'connection', 'conexion', 'red', 'down'],
-    ['void', 'delete', 'remove', 'cancel', 'anular', 'borrar', 'quitar', 'cancelar'],
+    ['void', 'delete', 'remove', 'cancel', 'anular', 'anulo', 'anula', 'anule', 'borrar', 'borro', 'quitar', 'quito', 'cancelar', 'cancelo', 'cancela'],
     ['86', 'stock', 'soldout', 'agotado', 'unavailable', 'outofstock'],
     ['discount', 'descuento', 'coupon', 'cupon', 'promo', 'off'],
     ['comp', 'free', 'cortesia', 'gratis', 'comped'],
