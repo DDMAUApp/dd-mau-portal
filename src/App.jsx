@@ -3,7 +3,7 @@ import { db } from './firebase';
 import { doc, getDoc, setDoc, collection, getDocs, query, limit, writeBatch } from 'firebase/firestore';
 import { onSnapshot } from 'firebase/firestore';
 import { t } from './data/translations';
-import { isAdmin, isAdminId, DEFAULT_STAFF, LOCATION_LABELS, canSeePage, canViewOnboarding, isManagerRoleTitle, canCountMoney, HIDEABLE_PAGES } from './data/staff';
+import { isAdmin, isAdminId, DEFAULT_STAFF, LOCATION_LABELS, canSeePage, canViewOnboarding, isManagerRoleTitle, canCountMoney, canViewPosHelp, HIDEABLE_PAGES } from './data/staff';
 import { TEST_MODE, isTestModeStaff, enterTestMode, exitTestMode } from './data/testMode';
 import { startTestActivityLog, recordTestPage } from './data/testActivity';
 import { noteStaffSnapshot, nextStaffRev, latestStaffData } from './data/staffDoc';
@@ -81,6 +81,7 @@ const Recipes = lazy(() => import('./components/Recipes').then(m => ({ default: 
 const LaborDashboard = lazy(() => import('./components/LaborDashboard').then(m => ({ default: memo(m.default) })));
 const Eighty6Dashboard = lazy(() => import('./components/Eighty6Dashboard').then(m => ({ default: memo(m.default) })));
 const MoneyCount = lazy(() => import('./components/MoneyCount').then(m => ({ default: memo(m.default) })));
+const ToastHelp = lazy(() => import('./components/ToastHelp').then(m => ({ default: memo(m.default) })));
 const HealthDepartment = lazy(() => import('./components/HealthDepartment').then(m => ({ default: memo(m.default) })));
 const RiceLogTab = lazy(() => import('./components/RiceLogTab').then(m => ({ default: memo(m.default) })));
 const DocumentsPage = lazy(() => import('./components/DocumentsPage').then(m => ({ default: memo(m.default) })));
@@ -1871,6 +1872,11 @@ export default function App() {
         () => canCountMoney(currentStaffRecord),
         [currentStaffRecord],
     );
+    // Toast Help (POS how-to manual) — per-person toggle in Admin → Staff.
+    const canPosHelp = useMemo(
+        () => canViewPosHelp(currentStaffRecord),
+        [currentStaffRecord],
+    );
     // Onboarding access — tighter than isAdmin. Holds PII (SSN, W4, DL).
     // Defaults true for owners (id 40/41); everyone else needs the
     // explicit canViewOnboarding=true flag.
@@ -1932,6 +1938,9 @@ export default function App() {
         if (activeTab === "moneycount" && !canMoney) {
             setActiveTab("home");
         }
+        if (activeTab === "toasthelp" && !canPosHelp) {
+            setActiveTab("home");
+        }
         // tardies + handoff are manager-or-admin only — same defensive bounce.
         if ((activeTab === "tardies" || activeTab === "handoff") && !isManager) {
             setActiveTab("home");
@@ -1943,7 +1952,7 @@ export default function App() {
         if (activeTab === "recipes" && !hasRecipesAccess) setActiveTab("home");
         // Onboarding holds PII — same defensive bounce if access removed.
         if (activeTab === "onboarding" && !hasOnboardingAccess) setActiveTab("home");
-    }, [staffName, staffListReady, staffIsAdmin, isManager, canMoney, hasOpsAccess, hasRecipesAccess, hasOnboardingAccess, activeTab]);
+    }, [staffName, staffListReady, staffIsAdmin, isManager, canMoney, canPosHelp, hasOpsAccess, hasRecipesAccess, hasOnboardingAccess, activeTab]);
     // 2026-08-25 (Yulissa) — staff ASSIGNED to both stores (staff record
     // location 'both') get the same header toggle admins have, limited to
     // webster ↔ maryland (never the 'both' view: page after page treats
@@ -2825,6 +2834,7 @@ export default function App() {
                         isAdmin={staffIsAdmin}
                         isManager={isManager}
                         canMoney={canMoney}
+                        canPosHelp={canPosHelp}
                         hiddenPages={hiddenPages}
                     />
                 ) : (
@@ -2851,6 +2861,7 @@ export default function App() {
             if (activeTab === 'recipes' && hasRecipesAccess) return <PageErrorBoundary tabName="Recipes" language={language}><Recipes language={language} staffName={staffName} staffList={staffList} storeLocation={effectiveLocation} isAtDDMau={isAtDDMau} geoChecking={geoChecking} geoError={geoError} geoRetry={geoRetry} geoPermState={geoPermState} /></PageErrorBoundary>;
             if (activeTab === 'labor' && staffIsAdmin) return <PageErrorBoundary tabName="Labor" language={language}><LaborDashboard language={language} storeLocation={effectiveLocation} /></PageErrorBoundary>;
             if (activeTab === 'eighty6' && canSeePage(currentStaffRecord, 'eighty6')) return <PageErrorBoundary tabName="86 Board" language={language}><Eighty6Dashboard language={language} storeLocation={effectiveLocation} staffName={staffName} staffList={staffList} isAdmin={staffIsAdmin} /></PageErrorBoundary>;
+            if (activeTab === 'toasthelp' && canPosHelp) return <PageErrorBoundary tabName="Toast Help" language={language}><ToastHelp language={language} /></PageErrorBoundary>;
             if (activeTab === 'moneycount' && canMoney) return <PageErrorBoundary tabName="Money Count" language={language}><MoneyCount language={language} storeLocation={effectiveLocation} staffName={staffName} staffList={staffList} staffId={currentStaffRecord?.id} /></PageErrorBoundary>;
             if (activeTab === 'healthdept') return <PageErrorBoundary tabName="Health Department" language={language}><HealthDepartment language={language} staffName={staffName} staffList={staffList} /></PageErrorBoundary>;
             // Food Safety (2026-11-04): all staff once the owner has read the rules, admins until then.
@@ -2915,6 +2926,7 @@ export default function App() {
                     isAdmin={staffIsAdmin}
                     isManager={isManager}
                     canMoney={canMoney}
+                    canPosHelp={canPosHelp}
                     hiddenPages={hiddenPages}
                 />
             ) : (
@@ -2968,6 +2980,7 @@ export default function App() {
                     isAdmin={staffIsAdmin}
                     isManager={isManager}
                     canMoney={canMoney}
+                    canPosHelp={canPosHelp}
                     hiddenPages={hiddenPages}
                     // Passed through to Header → EnableNotificationsHeaderButton
                     // so the header-bell-adjacent fix pill can write the

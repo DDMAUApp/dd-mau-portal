@@ -39,6 +39,7 @@ import {
     Mail,
     ShoppingCart,
     Wallet,
+    LifeBuoy,
     ShieldCheck,
 } from 'lucide-react';
 import { FOOD_SAFETY_OPEN_TO_ALL } from '../data/foodSafetyVisibility';
@@ -104,6 +105,7 @@ const NAV_GROUPS = [
             { tab: 'foodsafety', Icon: ShieldCheck,   en: 'Food Safety', es: 'Seguridad Alimentaria', requires: FOOD_SAFETY_OPEN_TO_ALL ? undefined : 'admin' },
             { tab: 'documents', Icon: FileText,       en: 'Documents', es: 'Documentos', requires: 'documents' },
             { tab: 'moneycount', Icon: Wallet,        en: 'Money Count', es: 'Conteo de Dinero', requires: 'money' },
+            { tab: 'toasthelp', Icon: LifeBuoy,       en: 'Toast Help', es: 'Ayuda de Toast', requires: 'posHelp' },
             // 2026-06-01 — Needs Board. Admin + manager only board for
             // one-off supply requests outside the inventory system
             // (brooms, pans, stickers, anything not on a par level).
@@ -160,6 +162,7 @@ export default function Sidebar({
     isAdmin = false,
     isManager = false,
     canMoney = false,
+    canPosHelp = false,
     hasOpsAccess = true,
     hasRecipesAccess = true,
     hasOnboardingAccess = false,
@@ -179,6 +182,7 @@ export default function Sidebar({
         if (req === 'documents') return (DOCUMENTS_OPEN_TO_ALL || isAdmin) && !isSharedDeviceModeEnabled();
         if (req === 'manager') return isManager;
         if (req === 'money') return canMoney;
+        if (req === 'posHelp') return canPosHelp;
         if (req === 'opsAccess') return hasOpsAccess;
         if (req === 'recipesAccess') return hasRecipesAccess;
         if (req === 'onboardingAccess') return hasOnboardingAccess;

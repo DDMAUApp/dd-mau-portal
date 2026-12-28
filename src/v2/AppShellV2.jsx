@@ -40,6 +40,7 @@ export default function AppShellV2({
     isAdmin = false,
     isManager = false,
     canMoney = false,
+    canPosHelp = false,
     hiddenPages = [],
     staffList = [],
     setStaffList,
@@ -92,6 +93,7 @@ export default function AppShellV2({
                 isAdmin={isAdmin}
                 isManager={isManager}
                 canMoney={canMoney}
+                canPosHelp={canPosHelp}
                 hasOpsAccess={hasOpsAccess}
                 hasRecipesAccess={hasRecipesAccess}
                 hasOnboardingAccess={hasOnboardingAccess}

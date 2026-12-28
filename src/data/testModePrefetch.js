@@ -106,7 +106,7 @@ const CHAT_SUBS = [['messages', 'createdAt', 40], ['acks', null, 100], ['pins', 
 
 // Everything the test user needs to see the whole app as an owner.
 const FULL_ACCESS = {
-    opsAccess: true, recipesAccess: true, viewLabor: true, canCountMoney: true, healthAccess: true,
+    opsAccess: true, recipesAccess: true, viewLabor: true, canCountMoney: true, posHelpAccess: true, healthAccess: true,
     canViewClockedIn: true, canViewOnboarding: true, canReceive86Alerts: true,
     canEditScheduleFOH: true, canEditScheduleBOH: true, shiftLead: true, hiddenPages: [],
 };

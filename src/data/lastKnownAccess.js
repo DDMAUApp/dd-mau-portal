@@ -14,7 +14,7 @@ import { TEST_MODE } from './testMode';
 export const LAST_KNOWN_ACCESS_KEY = 'ddmau:lastKnownAccess';
 export const MAX_SAVED_PEOPLE = 30;
 export const ACCESS_KEYS = Object.freeze([
-    'id', 'role', 'location', 'opsAccess', 'recipesAccess', 'canCountMoney',
+    'id', 'role', 'location', 'opsAccess', 'recipesAccess', 'canCountMoney', 'posHelpAccess',
     'canViewClockedIn', 'shiftLead', 'hiddenPages', 'canViewOnboarding',
     // Operations reads these two for the checklist side and the labor bubble. Both
     // are plain settings: 'foh'/'boh'/'both' and a yes/no, with no pay in them.

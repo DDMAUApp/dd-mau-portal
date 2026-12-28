@@ -22,7 +22,7 @@ const deleteDoc = (...a) => watchdogWrite(_fsDeleteDoc(...a));
 const getDoc = (...a) => watchdogRead(_fsGetDoc(...a));
 const getDocs = (...a) => watchdogRead(_fsGetDocs(...a));
 import { t } from '../data/translations';
-import { isAdmin, ADMIN_IDS, LOCATION_LABELS, HIDEABLE_PAGES, canCountMoney, canViewClockedIn, canManageHealth } from '../data/staff';
+import { isAdmin, ADMIN_IDS, LOCATION_LABELS, HIDEABLE_PAGES, canCountMoney, canViewPosHelp, canViewClockedIn, canManageHealth } from '../data/staff';
 import { getPositionTemplate, hasPositionTemplate } from '../data/positionTemplates';
 // Static (not dynamic) import on purpose: AdminPanel is already lazy-loaded,
 // so renameStaff rides in the admin chunk. A dynamic import() spun it into a
@@ -1313,6 +1313,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
             const [editRecipesAccess, setEditRecipesAccess] = useState(false);
             const [editViewLabor, setEditViewLabor] = useState(false);
             const [editCanCountMoney, setEditCanCountMoney] = useState(false);
+            const [editPosHelpAccess, setEditPosHelpAccess] = useState(false);
             const [editHealthAccess, setEditHealthAccess] = useState(false);
             const [editCanViewClockedIn, setEditCanViewClockedIn] = useState(false);
             const [editShiftLead, setEditShiftLead] = useState(false);
@@ -2203,6 +2204,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                 setEditRecipesAccess(false);
                 setEditViewLabor(false);
                 setEditCanCountMoney(false);
+                setEditPosHelpAccess(false);
                 setEditCanViewClockedIn(false);
                 setEditShiftLead(false);
                 setEditIsMinor(false);
@@ -2251,7 +2253,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                     // was behind) while the "name didn't change" path skipped the
                     // chat/schedule fan-out — chats and roster then disagreed
                     // ("Fuijun Mok" vs "Fui jun Mok": he lost 5 chats).
-                    return { ...s, name: rename ? finalName : s.name, pin: editPin, role: editRole, location: finalLocation, scheduleHome: finalScheduleHome, opsAccess: editOpsAccess, recipesAccess: editRecipesAccess, viewLabor: editViewLabor, canCountMoney: editCanCountMoney, healthAccess: editHealthAccess, canViewClockedIn: editCanViewClockedIn, shiftLead: editShiftLead, isMinor: editIsMinor, hideFromSchedule: editHideFromSchedule, scheduleSide: editScheduleSide, targetHours: Number(editTargetHours) || 0, birthday: finalBirthday, canEditScheduleFOH: editCanEditScheduleFOH, canEditScheduleBOH: editCanEditScheduleBOH, preferredLanguage: editPreferredLanguage, homeView: editHomeView, hiddenPages: editHiddenPages, testMode: editTestMode && !ADMIN_IDS.includes(s.id) };
+                    return { ...s, name: rename ? finalName : s.name, pin: editPin, role: editRole, location: finalLocation, scheduleHome: finalScheduleHome, opsAccess: editOpsAccess, recipesAccess: editRecipesAccess, viewLabor: editViewLabor, canCountMoney: editCanCountMoney, posHelpAccess: editPosHelpAccess, healthAccess: editHealthAccess, canViewClockedIn: editCanViewClockedIn, shiftLead: editShiftLead, isMinor: editIsMinor, hideFromSchedule: editHideFromSchedule, scheduleSide: editScheduleSide, targetHours: Number(editTargetHours) || 0, birthday: finalBirthday, canEditScheduleFOH: editCanEditScheduleFOH, canEditScheduleBOH: editCanEditScheduleBOH, preferredLanguage: editPreferredLanguage, homeView: editHomeView, hiddenPages: editHiddenPages, testMode: editTestMode && !ADMIN_IDS.includes(s.id) };
                 }));
                 // runRosterMutation already toasted on bad PIN / duplicate
                 // name / write error. Bail before fanning out a rename.
@@ -3336,6 +3338,18 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                                                             <div className={`w-6 h-6 bg-white rounded-full shadow absolute top-1 transition-transform duration-200 ${editCanCountMoney ? "translate-x-7" : "translate-x-1"}`} />
                                                         </button>
                                                     </div>
+                                                    {/* Toast Help — POS how-to manual for managers. OFF unless
+                                                        turned on here (owners on by default). */}
+                                                    <div className="flex items-center justify-between bg-gray-50 rounded-lg p-3">
+                                                        <div>
+                                                            <p className="text-sm font-bold text-gray-700">{language === "es" ? "Ayuda de Toast" : "Toast Help"}</p>
+                                                            <p className="text-xs text-gray-500">{language === "es" ? "Manual de cómo hacer cosas en Toast (gerentes)" : "Toast POS how-to manual on Home (managers)"}</p>
+                                                        </div>
+                                                        <button onClick={() => setEditPosHelpAccess(!editPosHelpAccess)}
+                                                            className={`w-14 h-8 rounded-full transition-colors duration-200 relative ${editPosHelpAccess ? "bg-green-600" : "bg-gray-300"}`}>
+                                                            <div className={`w-6 h-6 bg-white rounded-full shadow absolute top-1 transition-transform duration-200 ${editPosHelpAccess ? "translate-x-7" : "translate-x-1"}`} />
+                                                        </button>
+                                                    </div>
                                                     {/* Health Department MANAGE — roster of all staff's shot dates +
                                                         signed docs. Default ON for managers/owners; everyone always
                                                         sees their OWN records regardless of this toggle. */}
@@ -3652,7 +3666,7 @@ function AdminPanelInner({ language, staffName, staffList, setStaffList, storeLo
                                                         </p>
                                                     </div>
                                                     <div className="flex items-center gap-2">
-                                                        <button onClick={() => { setEditingId(person.id); setEditName(person.name); setEditPin(person.pin); setEditRole(person.role); setEditLocation(person.location || "webster"); setEditScheduleHome(person.scheduleHome || person.location || "both"); setEditOpsAccess(!!person.opsAccess); setEditRecipesAccess(person.recipesAccess !== false); setEditViewLabor(person.viewLabor === true || (person.viewLabor !== false && /manager|owner/i.test(person.role || ''))); setEditCanCountMoney(canCountMoney(person)); setEditHealthAccess(canManageHealth(person)); setEditCanViewClockedIn(canViewClockedIn(person)); setEditShiftLead(!!person.shiftLead); setEditIsMinor(!!person.isMinor); setEditHideFromSchedule(!!person.hideFromSchedule); setEditScheduleSide(person.scheduleSide || "foh"); setEditTargetHours(person.targetHours || 0); setEditBirthday(typeof person.birthday === 'string' ? person.birthday : ''); setEditCanEditScheduleFOH(!!person.canEditScheduleFOH); setEditCanEditScheduleBOH(!!person.canEditScheduleBOH); setEditPreferredLanguage(person.preferredLanguage || "en"); setEditHomeView(person.homeView || "auto"); setEditHiddenPages(Array.isArray(person.hiddenPages) ? [...person.hiddenPages] : []); setEditTestMode(person.testMode === true); setTestModePinOpen(false); }}
+                                                        <button onClick={() => { setEditingId(person.id); setEditName(person.name); setEditPin(person.pin); setEditRole(person.role); setEditLocation(person.location || "webster"); setEditScheduleHome(person.scheduleHome || person.location || "both"); setEditOpsAccess(!!person.opsAccess); setEditRecipesAccess(person.recipesAccess !== false); setEditViewLabor(person.viewLabor === true || (person.viewLabor !== false && /manager|owner/i.test(person.role || ''))); setEditCanCountMoney(canCountMoney(person)); setEditPosHelpAccess(canViewPosHelp(person)); setEditHealthAccess(canManageHealth(person)); setEditCanViewClockedIn(canViewClockedIn(person)); setEditShiftLead(!!person.shiftLead); setEditIsMinor(!!person.isMinor); setEditHideFromSchedule(!!person.hideFromSchedule); setEditScheduleSide(person.scheduleSide || "foh"); setEditTargetHours(person.targetHours || 0); setEditBirthday(typeof person.birthday === 'string' ? person.birthday : ''); setEditCanEditScheduleFOH(!!person.canEditScheduleFOH); setEditCanEditScheduleBOH(!!person.canEditScheduleBOH); setEditPreferredLanguage(person.preferredLanguage || "en"); setEditHomeView(person.homeView || "auto"); setEditHiddenPages(Array.isArray(person.hiddenPages) ? [...person.hiddenPages] : []); setEditTestMode(person.testMode === true); setTestModePinOpen(false); }}
                                                             className="glass-button-apple px-3 py-1.5 text-xs">
                                                             ✏️ {language === "es" ? "EDITAR PERSONAL" : "EDIT STAFF"}
                                                         </button>

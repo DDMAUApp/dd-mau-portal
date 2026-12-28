@@ -67,6 +67,7 @@ import {
     Settings as SettingsIcon,
     ChevronRight,
     Wallet,
+    LifeBuoy,
     ShieldCheck,
 } from 'lucide-react';
 import { canSeeFoodSafety } from '../data/foodSafetyVisibility';
@@ -111,6 +112,7 @@ export default function MobileHome({
     isAdmin = false,
     isManager = false,
     canMoney = false,
+    canPosHelp = false,
     staffList = [],
     setStaffList,
     hiddenPages = [],
@@ -379,6 +381,7 @@ export default function MobileHome({
         { tab: 'catering',   Icon: ChefHat,         en: 'Orders',       es: 'Pedidos' },
         { tab: 'myhours',    Icon: Clock,           en: 'My Hours',     es: 'Mis Horas' },
         ...(canMoney  ? [{ tab: 'moneycount', Icon: Wallet, en: 'Money Count', es: 'Conteo de Dinero', primary: true }] : []),
+        ...(canPosHelp ? [{ tab: 'toasthelp', Icon: LifeBuoy, en: 'Toast Help', es: 'Ayuda de Toast', primary: true }] : []),
         { tab: 'healthdept', Icon: HeartPulse, en: 'Health Dept', es: 'Depto. de Salud' },
         { tab: 'ricelog', Icon: Soup, en: 'Rice Log', es: 'Registro de Arroz' },
         ...(canSeeFoodSafety(isAdmin) ? [{ tab: 'foodsafety', Icon: ShieldCheck, en: 'Food Safety', es: 'Seguridad Alimentaria' }] : []),

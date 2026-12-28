@@ -215,6 +215,17 @@ export function canCountMoney(staff) {
   return isAdminId(staff.id) || isManagerRoleTitle(staff.role) || staff.shiftLead === true;
 }
 
+// Toast Help tab (Andrew 2026-12-28): a searchable how-to manual for the
+// Toast POS terminals at manager permission level. OFF unless turned on per
+// person in Admin → Staff ("a access i turn on in the staff page"); owners
+// get it by default.
+export function canViewPosHelp(staff) {
+  if (!staff) return false;
+  if (staff.posHelpAccess === true) return true;
+  if (staff.posHelpAccess === false) return false;
+  return isAdminId(staff.id);
+}
+
 // Rice Log corrections (2026-11-03): deleting or editing a ticket after its
 // first 10 minutes takes a shift lead, manager or owner. Firestore rules can't
 // check who someone is, so this app-side check is the whole gate.

@@ -5,14 +5,14 @@ beforeEach(() => localStorage.clear());
 
 const real = { scheduleSide: 'boh', viewLabor: true,
     id: 77, name: 'New Hire', role: 'Prep', location: 'webster', opsAccess: true, recipesAccess: false,
-    canCountMoney: true, canViewClockedIn: false, shiftLead: true, hiddenPages: ['menu'], canViewOnboarding: false,
+    canCountMoney: true, posHelpAccess: true, canViewClockedIn: false, shiftLead: true, hiddenPages: ['menu'], canViewOnboarding: false,
     pin: '1234', fcmTokens: ['tok'], phone: '555', payRate: 20, lastSignInAt: 1,
 };
 
 describe('saved access', () => {
     it('allows exactly these keys', () => {
         expect([...ACCESS_KEYS]).toEqual([
-            'id', 'role', 'location', 'opsAccess', 'recipesAccess', 'canCountMoney',
+            'id', 'role', 'location', 'opsAccess', 'recipesAccess', 'canCountMoney', 'posHelpAccess',
             'canViewClockedIn', 'shiftLead', 'hiddenPages', 'canViewOnboarding', 'scheduleSide', 'viewLabor',
         ]);
     });
