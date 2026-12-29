@@ -1,21 +1,12 @@
-// Firestore persistence for the in-app payroll feature. Three docs/collections,
-// all new (covered by the catch-all rule — no rules deploy needed):
-//   • config/payroll_meta    — { passwordHash, passwordSalt, nameAliases, ... }
+// Loading and saving payroll. Everything goes through the server
+// (payrollApi.js → functions/payrollService.js):
 //   • config/payroll_roster  — the shared cloud roster (replaces roster.json)
-//   • payroll_runs/{autoId}   — one run summary per payroll, for history + the
-//                               automatic period-over-period comparison
-//
-// The password gate is a salted SHA-256 (Web Crypto) — better than the existing
-// plaintext config/secrets.insuranceAdminPin precedent. The hash being readable
-// is acceptable: only owners (ids 40/41) reach the admin tab, both legitimately
-// know the password, and the gate is an extra confirmation, not crypto-grade
-// defense (Phase-2 Firebase Auth is the real lock).
+//   • payroll_runs/{autoId}  — one run summary per payroll, for history + the
+//                              automatic period-over-period comparison
 
-import {
-    doc, getDoc, setDoc, collection, addDoc, getDocs, query, where, orderBy, limit, serverTimestamp,
-} from 'firebase/firestore';
-import { db } from '../../firebase.js';
 import { normalizeRoster, blankRoster } from './roster.js';
+import { payrollCall, payrollSave, fromWire } from './payrollApi.js';
+import { jobRatesOf } from './changeSummary.js';
 
 // Seeded from the standalone app's config.json. Toast-spelling → roster-spelling.
 export const DEFAULT_NAME_ALIASES = {
@@ -30,82 +21,25 @@ export const DEFAULT_NAME_ALIASES = {
     'Miguel, Edith': 'Medieta , Edith',
 };
 
-// ── hashing ────────────────────────────────────────────────────────────────
-function toHex(buf) {
-    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-// Web Crypto needs a secure context. All three production runtimes qualify (https
-// PWA, iOS WKWebView, Android WebView); this guard just turns an opaque
-// "Cannot read properties of undefined" rejection into a clear message if the
-// app is ever opened over bare http.
-function requireWebCrypto() {
-    if (!globalThis.crypto || !globalThis.crypto.subtle) {
-        throw new Error('The payroll password needs a secure (https) connection.');
-    }
-}
-export async function hashPassword(password, salt) {
-    requireWebCrypto();
-    const enc = new TextEncoder().encode(`${salt}:${password}`);
-    const digest = await crypto.subtle.digest('SHA-256', enc);
-    return toHex(digest);
-}
-export function randomSalt() {
-    requireWebCrypto();
-    const a = new Uint8Array(16);
-    crypto.getRandomValues(a);
-    return toHex(a.buffer);
-}
-
-// ── password meta ────────────────────────────────────────────────────────────
-// Returns the meta object, `null` if the doc genuinely doesn't exist (→ set a
-// password), or `{ __error: true }` on a READ FAILURE. The gate must NOT treat a
-// read failure as "no password set" — that would fail OPEN (offer to set a new
-// password while offline). The caller distinguishes the two.
-export async function loadPayrollMeta() {
-    try {
-        const snap = await getDoc(doc(db, 'config', 'payroll_meta'));
-        return snap.exists() ? snap.data() : null;
-    } catch (e) {
-        console.warn('[payroll] loadPayrollMeta failed:', e?.message);
-        return { __error: true };
-    }
-}
-
-export async function setPayrollPassword(password, byName) {
-    const salt = randomSalt();
-    const passwordHash = await hashPassword(password, salt);
-    await setDoc(
-        doc(db, 'config', 'payroll_meta'),
-        { passwordHash, passwordSalt: salt, updatedAt: serverTimestamp(), updatedBy: byName || '' },
-        { merge: true },
-    );
-}
-
-export async function verifyPayrollPassword(password, meta) {
-    if (!meta || !meta.passwordHash || !meta.passwordSalt) return false;
-    const h = await hashPassword(password, meta.passwordSalt);
-    return h === meta.passwordHash;
-}
-
 export function nameAliasesFromMeta(meta) {
     const a = meta && meta.nameAliases;
     return (a && typeof a === 'object' && Object.keys(a).length) ? a : DEFAULT_NAME_ALIASES;
 }
 
 // ── roster ────────────────────────────────────────────────────────────────
-// Returns the roster, or `{ __error: true }` on a READ FAILURE — same
-// contract as loadPayrollMeta and for the same fail-open reason
-// (2026-07-26 audit): masking a flaky/offline read as blankRoster() meant
-// the next rate-blur or Import silently OVERWROTE the real roster doc
-// with a near-empty one. The panel must block edits until a real load.
-export async function loadRoster() {
+// → { roster, meta }, or { roster: { __error: true } } on a READ FAILURE. A
+// failed read must never look like an empty roster: the next save would
+// overwrite the real one (2026-07-26 audit). The panel blocks until it loads.
+export async function loadPayroll() {
     try {
-        const snap = await getDoc(doc(db, 'config', 'payroll_roster'));
-        if (snap.exists()) return normalizeRoster(snap.data());
-        return blankRoster();   // genuinely no doc yet — first-run is fine
-    } catch (e) {
-        console.warn('[payroll] loadRoster failed:', e?.message);
-        return { __error: true };
+        const r = await payrollCall('roster.get');
+        if (!('roster' in r)) return { roster: { __error: true }, meta: null };
+        return {
+            roster: r.roster ? normalizeRoster(r.roster) : blankRoster(),
+            meta: { nameAliases: r.nameAliases || null },
+        };
+    } catch {
+        return { roster: { __error: true }, meta: null };
     }
 }
 
@@ -119,7 +53,7 @@ function stripRuntime(data) {
 }
 
 export async function saveRoster(data) {
-    await setDoc(doc(db, 'config', 'payroll_roster'), stripRuntime(data));
+    await payrollSave('roster.save', { roster: stripRuntime(data) });
 }
 
 // ── run history + comparison ────────────────────────────────────────────────
@@ -135,6 +69,10 @@ export function buildRunSummary(period, results, ranBy) {
                     reg_hours: r.reg_hours, ot_hours: r.ot_hours, total_hours: r.total_hours,
                     tip_cents: r.tip_cents, comp_cents: r.comp_cents, direct_deposit: r.direct_deposit,
                 };
+                // Two jobs at different rates: `rate` is an average, so keep the
+                // real ones for the next payroll's change summary.
+                const jobs = jobRatesOf(r);
+                if (jobs) people[r.key].job_rates = jobs;
             }
         }
         locations[loc] = {
@@ -142,6 +80,7 @@ export function buildRunSummary(period, results, ranBy) {
             tips: res.tips,
             totals: res.totals,
             review: res.review.map((r) => ({ toast_name: r.toast_name, total_hours: r.total_hours })),
+            salary: (res.salary || []).map((s) => ({ name: `${s.first} ${s.last}`, amount_cents: s.amount_cents })),
         };
     }
     return { period, ranBy: ranBy || '', locations };
@@ -149,49 +88,34 @@ export function buildRunSummary(period, results, ranBy) {
 
 export async function saveRun(period, results, ranBy, draft) {
     const summary = buildRunSummary(period, results, ranBy);
-    const payload = { ...summary, ranAt: serverTimestamp() };
+    const payload = { period: summary.period, locations: summary.locations };
     // Working-inputs draft (Andrew 2026-07-28: "so i can exit out and come
     // back and make changes and recreate docs") — cash tips, FOH split and
     // every pay-add line ride along with the run so Resume can restore them.
-    // JSON round-trip strips undefined values Firestore would reject.
-    if (draft) {
-        try { payload.draft = JSON.parse(JSON.stringify(draft)); } catch { /* skip */ }
-    }
-    // Idempotent per period: regenerating the same period OVERWRITES its run doc
-    // instead of piling up duplicates (which would corrupt the next period's
-    // auto-comparison and fill the recent-runs window). where('period','==') is a
-    // single-field equality — no composite index needed.
-    try {
-        const existing = await getDocs(query(collection(db, 'payroll_runs'), where('period', '==', period), limit(1)));
-        if (!existing.empty) return setDoc(existing.docs[0].ref, payload);
-    } catch (e) {
-        console.warn('[payroll] saveRun dedupe check failed, appending:', e?.message);
-    }
-    return addDoc(collection(db, 'payroll_runs'), payload);
+    if (draft) payload.draft = draft;
+    // One record per period: making the docs again REPLACES that period's run
+    // (the server looks it up), so the comparison never sees duplicates. The
+    // server stamps who and when.
+    return payrollSave('runs.save', { run: payload });
+}
+
+/** Saved payrolls, newest first. Throws when they can't be loaded. */
+export async function loadRuns(n) {
+    const r = await payrollCall('runs.list', { limit: n });
+    if (!Array.isArray(r.runs)) throw new Error('bad reply');
+    return fromWire(r.runs);
 }
 
 /** Recent run history for the panel's "Past payrolls" list (newest first). */
 export async function loadRunHistory(n = 12) {
     try {
-        const snap = await getDocs(query(collection(db, 'payroll_runs'), orderBy('ranAt', 'desc'), limit(n)));
-        return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    } catch (e) {
-        console.warn('[payroll] loadRunHistory failed:', e?.message);
+        return await loadRuns(n);
+    } catch {
         return [];
     }
 }
 
 /** Most recent saved run whose period differs from `excludePeriod` (for the comparison workbook). */
 export async function loadLatestRunSummary(excludePeriod) {
-    try {
-        const q = query(collection(db, 'payroll_runs'), orderBy('ranAt', 'desc'), limit(8));
-        const snap = await getDocs(q);
-        for (const docSnap of snap.docs) {
-            const data = docSnap.data();
-            if (data.period && data.period !== excludePeriod) return data;
-        }
-    } catch (e) {
-        console.warn('[payroll] loadLatestRunSummary failed:', e?.message);
-    }
-    return null;
+    return (await loadRunHistory(8)).find((r) => r.period && r.period !== excludePeriod) || null;
 }

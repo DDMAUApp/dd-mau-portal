@@ -7,7 +7,7 @@
 // write down "advance $100 to X, check #204" on a Tuesday mid-period, so it
 // lived in someone's head until payroll day. This queue is that place:
 //
-//   • Lives at /config/payroll_queued_adds, editable any time the payroll
+//   • Lives at config/payroll_queued_adds (saved by the server), editable any time the payroll
 //     panel is unlocked (same owner password gate).
 //   • Item shape mirrors the run's adjustment rows exactly, so seeding a
 //     run is a field-for-field copy — same types, same validation.
@@ -17,36 +17,25 @@
 //   • Consumed items stay in the doc (recent ones) as an audit trail with
 //     a Requeue path in the UI — a scrapped run doesn't lose the reminder.
 
-import {
-    doc, getDoc as _getDoc, setDoc as _setDoc, serverTimestamp,
-} from 'firebase/firestore';
-import { db } from '../../firebase';
-import { watchdogWrite, watchdogRead } from '../firestoreRevive';
+import { payrollCall, payrollSave } from './payrollApi.js';
 
-const QUEUE_PATH = ['config', 'payroll_queued_adds'];
 // Keep this many consumed items as history; older ones fall off on save.
 export const CONSUMED_KEEP = 20;
 
 // ── store IO ───────────────────────────────────────────────────────────
-/** Tolerant load: [] when the doc doesn't exist; {__error:true} on failure. */
+/** {items:[]} when there are none; {items:[], __error:true} on failure. */
 export async function loadQueuedAdds() {
     try {
-        const snap = await watchdogRead(_getDoc(doc(db, ...QUEUE_PATH)));
-        if (!snap.exists()) return { items: [] };
-        const d = snap.data() || {};
-        return { items: Array.isArray(d.items) ? d.items : [] };
-    } catch (e) {
-        console.warn('[payroll] loadQueuedAdds failed:', e?.message);
+        const r = await payrollCall('queue.get');
+        if (!Array.isArray(r.items)) return { items: [], __error: true };
+        return { items: r.items };
+    } catch {
         return { items: [], __error: true };
     }
 }
 
-export async function saveQueuedAdds(items, byName) {
-    await watchdogWrite(_setDoc(doc(db, ...QUEUE_PATH), {
-        items: trimConsumed(items),
-        updatedAt: serverTimestamp(),
-        updatedBy: byName || 'owner',
-    }));
+export async function saveQueuedAdds(items) {
+    await payrollSave('queue.save', { items: trimConsumed(items) });
 }
 
 // ── pure helpers (unit-tested) ─────────────────────────────────────────

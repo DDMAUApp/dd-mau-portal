@@ -22,7 +22,7 @@ const TIMEOUT_MS = 15_000;
 // settles (review 2026-12-09: a stalled check left "Checking…" forever).
 const HARD_TIMEOUT_MS = 17_000;
 
-function callWithCap(name, data) {
+export function callWithCap(name, data) {
     let timer;
     const cap = new Promise((_, reject) => {
         timer = setTimeout(() => { const e = new Error('timeout'); e.code = 'functions/deadline-exceeded'; reject(e); }, HARD_TIMEOUT_MS);

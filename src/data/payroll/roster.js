@@ -13,6 +13,7 @@
 
 import { keyFromMaster } from './names.js';
 import { resolveJobPay, jobsForPeople, lockOverDifferentJobs } from './jobRates.js';
+import { parsePeriodRange } from './crossLocOt.js';
 
 export const LOCATIONS = ['WG', 'MH'];
 
@@ -128,6 +129,8 @@ export function syncWithToast(data, loc, toastEmps, period, staffDefaults) {
         if (Object.prototype.hasOwnProperty.call(people, key)) {
             const p = people[key];
             rememberJobs(p, t);
+            // Added by hand before they ever worked → THIS is their first payroll.
+            if (p.first_seen === 'manual' && p.last_seen === 'manual') p.first_seen = period;
             if (t.toast_rate) p.last_rate = t.toast_rate;
             p.last_seen = period;
             if (!p.first) p.first = t.first;
@@ -146,6 +149,13 @@ export function syncWithToast(data, loc, toastEmps, period, staffDefaults) {
         }
     }
     return newKeys;
+}
+
+/** Marks made between payrolls ('next') belong to the period now being imported. */
+export function claimNewDdMarks(data, period) {
+    for (const loc of LOCATIONS) {
+        for (const p of Object.values((data[loc] && data[loc].people) || {})) if (p.dd_new === 'next') p.dd_new = period;
+    }
 }
 
 /** Create/update one roster person's editable fields (used by the UI). Mirrors roster.upsert_person. */
@@ -168,6 +178,10 @@ export function upsertPerson(data, loc, key, fields) {
     }
     if (fields.direct_deposit !== undefined && fields.direct_deposit !== null) p.direct_deposit = !!fields.direct_deposit;
     if (fields.no_tip !== undefined && fields.no_tip !== null) p.no_tip = !!fields.no_tip;
+    // "New DD account" mark (2026-12-29): the pay period it belongs to, or 'next'
+    // when marked between payrolls. Only the change summary reads it.
+    if (fields.dd_new !== undefined) { if (fields.dd_new) p.dd_new = String(fields.dd_new); else delete p.dd_new; }
+    if (!p.direct_deposit) delete p.dd_new;
     if (fields.legal_name !== undefined && fields.legal_name !== null) p.legal_name = String(fields.legal_name).trim();
     if (fields.rate_override !== undefined) {
         const ro = fields.rate_override;
@@ -294,12 +308,45 @@ export function staffDefaultsByKey(staffList) {
 }
 
 /**
+ * Who is on payroll for the first time (2026-12-29, Andrew: a small red "New"
+ * next to their name). Returns a Set of `${loc}|${key}`.
+ *   • their first payroll is the newest one on the roster (so the tag goes away
+ *     by itself at the next payroll), or they were added by hand and haven't
+ *     been on a payroll yet;
+ *   • not someone the OTHER store has already been paying, or removed earlier.
+ */
+export function newPeople(data) {
+    const endOf = (label) => parsePeriodRange(label)?.end || '';
+    let latest = '';
+    for (const loc of LOCATIONS) {
+        for (const p of Object.values((data[loc] && data[loc].people) || {})) {
+            for (const e of [endOf(p.first_seen), endOf(p.last_seen)]) if (e > latest) latest = e;
+        }
+    }
+    const fresh = (p) => (p.first_seen === 'manual' && p.last_seen === 'manual')
+        || (!!latest && endOf(p.first_seen) === latest);
+    const known = (loc, key) => {
+        const live = data[loc]?.people?.[key];
+        const gone = data[loc]?.archived?.[key];
+        return (!!live && !fresh(live)) || (!!gone && !fresh(gone));
+    };
+    const out = new Set();
+    for (const loc of LOCATIONS) {
+        for (const [key, p] of Object.entries((data[loc] && data[loc].people) || {})) {
+            if (fresh(p) && !LOCATIONS.some((l) => l !== loc && known(l, key))) out.add(`${loc}|${key}`);
+        }
+    }
+    return out;
+}
+
+/**
  * Build the per-location people list the People & Direct Deposit step renders
  * (roster people merged with this period's Toast hours + NEW flags). Mirrors the
  * roster view that the standalone /api/import endpoint returned. UI-only.
  */
 export function buildRosterView(data, exportsEmployees) {
     const view = {};
+    const isNew = newPeople(data);
     for (const loc of LOCATIONS) {
         const people = (data[loc] && data[loc].people) || {};
         const emps = exportsEmployees[loc] || {};
@@ -310,7 +357,7 @@ export function buildRosterView(data, exportsEmployees) {
             const section = (p.section === 'FOH' || p.section === 'BOH') ? p.section : null;
             return {
                 key, first: p.first, last: p.last, section,
-                direct_deposit: !!p.direct_deposit, no_tip: !!p.no_tip,
+                direct_deposit: !!p.direct_deposit, dd_new: p.dd_new || '', no_tip: !!p.no_tip,
                 legal_name: p.legal_name || '', rate_override: p.rate_override == null ? '' : p.rate_override,
                 last_rate: p.last_rate == null ? null : p.last_rate,
                 on_toast: onToast,
@@ -318,6 +365,7 @@ export function buildRosterView(data, exportsEmployees) {
                 ot_hours: t ? t.ot_hours : null,
                 toast_rate: t ? t.toast_rate : null,
                 needs_setup: onToast && !section,
+                is_new: isNew.has(`${loc}|${key}`),
                 back_from_archive: onToast && !!p.back_from_archive && p.back_from_archive === p.last_seen,
                 // Per-job detail for the People step (2026-09-22).
                 jobs: t

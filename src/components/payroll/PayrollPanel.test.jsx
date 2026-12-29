@@ -5,19 +5,28 @@
 // covered by engine.test.js + the local parity harness; this guards the UI shell.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 
 vi.mock('../../data/payroll/payrollStore.js', () => ({
-    loadPayrollMeta: vi.fn().mockResolvedValue(null),
-    loadRoster: vi.fn().mockResolvedValue({ version: 1, WG: { people: {}, salary: [] }, MH: { people: {}, salary: [] } }),
-    setPayrollPassword: vi.fn().mockResolvedValue(undefined),
-    verifyPayrollPassword: vi.fn().mockResolvedValue(false),
+    loadPayroll: vi.fn(async () => ({ roster: { version: 1, WG: { people: {}, salary: [] }, MH: { people: {}, salary: [] } }, meta: null })),
     nameAliasesFromMeta: () => ({}),
     saveRoster: vi.fn().mockResolvedValue(undefined),
     saveRun: vi.fn().mockResolvedValue(undefined),
     loadLatestRunSummary: vi.fn().mockResolvedValue(null),
     loadRunHistory: vi.fn().mockResolvedValue([]),
+    loadRuns: vi.fn().mockResolvedValue([]),
 }));
+const gate = vi.hoisted(() => ({ locked: null }));
+vi.mock('../../data/payroll/payrollApi.js', () => ({
+    checkPayrollGate: vi.fn(async () => ({ ok: false, reason: 'need_password' })),
+    unlockPayroll: vi.fn(async (id, pw) => (pw === 'test-pw' ? { ok: true } : { ok: false, reason: 'wrong_password' })),
+    setPayrollPassword: vi.fn(async () => ({ ok: true })),
+    lockPayroll: vi.fn(),
+    onPayrollLocked: (cb) => { gate.locked = cb; return () => {}; },
+    payrollCall: vi.fn(async () => ({ items: [] })),
+    payrollSave: vi.fn(async () => ({ ok: true })),
+}));
+vi.mock('../../data/pinAuth', () => ({ serverPinCheck: vi.fn(async (pin) => (pin === '9999' ? { ok: true } : { ok: false, reason: 'wrong_pin' })) }));
 // capacitor-bridge pulls @capacitor/core; stub it so the import graph is clean in jsdom.
 vi.mock('../../capacitor-bridge', () => ({
     downloadFile: vi.fn().mockResolvedValue({ ok: true }),
@@ -27,12 +36,10 @@ vi.mock('../../capacitor-bridge', () => ({
 vi.mock('../../toast', () => ({ toast: vi.fn() }));
 
 import PayrollPanel from './PayrollPanel';
-import { loadPayrollMeta, verifyPayrollPassword } from '../../data/payroll/payrollStore.js';
+import { checkPayrollGate, unlockPayroll, lockPayroll, setPayrollPassword, payrollCall } from '../../data/payroll/payrollApi.js';
 
 // Opens the panel the way an owner does: through the password gate.
 async function renderUnlocked() {
-    loadPayrollMeta.mockResolvedValueOnce({ passwordHash: 'h', passwordSalt: 's' });
-    verifyPayrollPassword.mockResolvedValueOnce(true);
     const view = render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
     fireEvent.change(await screen.findByPlaceholderText('Payroll password'), { target: { value: 'test-pw' } });
     fireEvent.click(screen.getByText('Unlock'));
@@ -51,17 +58,21 @@ describe('PayrollPanel shell', () => {
         expect(screen.getByText(/owner-only/i)).toBeTruthy();
     });
 
-    it('shows the password gate (set-password mode) for an owner with no password yet', async () => {
+    it('asks an owner to set a password when there is none, 8 characters or more', async () => {
+        checkPayrollGate.mockResolvedValueOnce({ ok: false, reason: 'not_set' });
         render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
-        // Gate heading renders immediately; set-password copy appears after meta resolves to null.
         expect(await screen.findByText(/Set a payroll password/i)).toBeTruthy();
+        fireEvent.change(screen.getByPlaceholderText('New payroll password'), { target: { value: 'short' } });
+        fireEvent.click(screen.getByText('Set password & open'));
+        expect(await screen.findByText(/at least 8 characters/)).toBeTruthy();
+        expect(setPayrollPassword).not.toHaveBeenCalled();
     });
 
-    it('asks for the password again every time it is opened', async () => {
+    it('asks for the password again every time it is opened, and drops the pass on close', async () => {
+        lockPayroll.mockClear();
         const { unmount } = await renderUnlocked();
-        expect(sessionStorage.getItem('ddmau:payrollUnlocked')).toBeNull();
         unmount();                                   // Close / sign out
-        loadPayrollMeta.mockResolvedValueOnce({ passwordHash: 'h', passwordSalt: 's' });
+        expect(lockPayroll).toHaveBeenCalled();
         render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
         expect(await screen.findByPlaceholderText('Payroll password')).toBeTruthy();
         expect(screen.queryByText(/Import this period's Toast files/i)).toBeNull();
@@ -69,19 +80,43 @@ describe('PayrollPanel shell', () => {
 
     it('ignores and clears an unlock flag left by an older version', async () => {
         sessionStorage.setItem('ddmau:payrollUnlocked', '1');
-        loadPayrollMeta.mockResolvedValueOnce({ passwordHash: 'h', passwordSalt: 's' });
         render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
         expect(await screen.findByPlaceholderText('Payroll password')).toBeTruthy();
         expect(sessionStorage.getItem('ddmau:payrollUnlocked')).toBeNull();
     });
 
-    it('stays locked on a wrong password', async () => {
-        loadPayrollMeta.mockResolvedValueOnce({ passwordHash: 'h', passwordSalt: 's' });
+    it('stays locked on a wrong password and says how long a lockout lasts', async () => {
         render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
-        fireEvent.change(await screen.findByPlaceholderText('Payroll password'), { target: { value: 'nope' } });
+        const box = await screen.findByPlaceholderText('Payroll password');
+        fireEvent.change(box, { target: { value: 'nope' } });
         fireEvent.click(screen.getByText('Unlock'));
-        await waitFor(() => expect(verifyPayrollPassword).toHaveBeenCalled());
+        expect(await screen.findByText('Wrong payroll password.')).toBeTruthy();
+        unlockPayroll.mockResolvedValueOnce({ ok: false, reason: 'locked', lockedMs: 300000 });
+        fireEvent.change(box, { target: { value: 'nope' } });
+        fireEvent.click(screen.getByText('Unlock'));
+        expect(await screen.findByText(/Wait 5 minutes/)).toBeTruthy();
         expect(screen.queryByText(/Import this period's Toast files/i)).toBeNull();
+    });
+
+    it('asks for the PIN first when the sign-in pass ran out', async () => {
+        checkPayrollGate.mockResolvedValueOnce({ ok: false, reason: 'need_pin' });
+        render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+        fireEvent.change(await screen.findByPlaceholderText('Your PIN'), { target: { value: '9999' } });
+        fireEvent.click(screen.getByText('Next'));
+        expect(await screen.findByPlaceholderText('Payroll password')).toBeTruthy();
+    });
+
+    it('shows the gate again when the server ends the pass', async () => {
+        await renderUnlocked();
+        act(() => gate.locked());
+        expect(await screen.findByPlaceholderText('Payroll password')).toBeTruthy();
+    });
+
+    it('a failed pay-add load offers Try again instead of an empty list', async () => {
+        payrollCall.mockRejectedValueOnce(new Error('x'));
+        await renderUnlocked();
+        fireEvent.click(await screen.findByText('Try again'));
+        await waitFor(() => expect(screen.queryByText(/Couldn't load the queued/)).toBeNull());
     });
 });
 
@@ -161,14 +196,14 @@ import * as store from '../../data/payroll/payrollStore.js';
 
 describe('People & DD page shows both jobs’ pay', () => {
     it('one line per job with its rate; master lock on its own line; typing locks one job', async () => {
-        store.loadRoster.mockResolvedValueOnce({
+        store.loadPayroll.mockResolvedValueOnce({ meta: null, roster: {
             version: 1,
             WG: { people: {}, salary: [] },
             MH: { people: { rosadiaz: {
                 first: 'Rosa', last: 'Diaz', section: 'FOH', direct_deposit: true, rate_override: 17, last_rate: 16,
                 last_jobs: [{ key: 'lead', label: 'Lead', toast_rate: null }, { key: 'cashier', label: 'Cashier', toast_rate: 12 }],
             } }, salary: [] },
-        });
+        } });
         await renderUnlocked();
         await screen.findByText(/Import this period's Toast files/i);
         fireEvent.click(screen.getAllByText(/People/i)[0]);
@@ -201,7 +236,7 @@ describe('People & DD edit list', () => {
         MH: { people: {}, salary: [] },
     });
     const open = async () => {
-        store.loadRoster.mockResolvedValueOnce(two());
+        store.loadPayroll.mockResolvedValueOnce({ roster: two(), meta: null });
         store.saveRoster.mockClear();
         await renderUnlocked();
         await screen.findByText(/Import this period's Toast files/i);
@@ -235,5 +270,27 @@ describe('People & DD edit list', () => {
         await waitFor(() => expect(screen.queryByText('Are you sure?')).toBeNull());
         expect(screen.queryByText(/Removed people/)).toBeNull();
         expect(screen.getByLabelText('Remove Sam Lee')).toBeTruthy();
+    });
+});
+
+// ── "New" tag and "New DD" (2026-12-29) ───────────────────────────────────
+describe('People & DD: New tag and New DD', () => {
+    it('tags only first-payroll people; New DD turns on DD, saves, and turns off again', async () => {
+        store.loadPayroll.mockResolvedValueOnce({ meta: null, roster: { version: 1, MH: { people: {}, salary: [] }, WG: { salary: [], people: {
+            ana: { first: 'Ana', last: 'Old', section: 'FOH', first_seen: '11.30.26-12.13.26', last_seen: '12.14.26-12.27.26' },
+            bo: { first: 'Bo', last: 'Fresh', section: 'BOH', first_seen: '12.14.26-12.27.26', last_seen: '12.14.26-12.27.26' },
+        } } } });
+        store.saveRoster.mockClear();
+        await renderUnlocked();
+        fireEvent.click(screen.getAllByText(/People/i)[0]);
+        expect(await screen.findAllByText('New')).toHaveLength(1);
+        expect(screen.getByText('New').closest('td').textContent).toContain('Bo Fresh');
+        const btn = screen.getByLabelText('Ana Old has a new direct deposit account');
+        fireEvent.click(btn);
+        expect(btn.getAttribute('aria-pressed')).toBe('true');
+        expect(screen.getByLabelText('Ana Old direct deposit').checked).toBe(true);
+        expect(store.saveRoster.mock.calls.at(-1)[0].WG.people.ana).toMatchObject({ dd_new: 'next', direct_deposit: true });
+        fireEvent.click(btn);
+        expect(store.saveRoster.mock.calls.at(-1)[0].WG.people.ana.dd_new).toBeUndefined();
     });
 });

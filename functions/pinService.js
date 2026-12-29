@@ -276,7 +276,8 @@ function makePinService({ onCall, HttpsError, db, FieldValue, logger }) {
         return r;
     });
 
-    return { pinCheck, ownerStaffPins, pickFreePin };
+    // readPass + ticketKey: shared with payrollService.js, not functions.
+    return { pinCheck, ownerStaffPins, pickFreePin, readPass, ticketKey };
 }
 
 module.exports = {

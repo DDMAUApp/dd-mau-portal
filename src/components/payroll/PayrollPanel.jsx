@@ -13,6 +13,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import ModalPortal from '../ModalPortal';
 import { toast } from '../../toast';
 import PayrollNotes from './PayrollNotes';
+import PayrollSummary from './PayrollSummary';
 import { subscribePayrollNotes, setPayrollNoteDone } from '../../data/payroll/payrollNotes.js';
 import { downloadFile } from '../../capacitor-bridge';
 import { lockPullToRefresh } from '../hooks/usePullToRefresh';
@@ -22,21 +23,23 @@ import { loadInputs, compute } from '../../data/payroll/compute.js';
 import { fileToBytes, parseToastFiles } from '../../data/payroll/toastParse.js';
 import {
     buildRosterView, syncWithToast, upsertPerson, staffDefaultsByKey,
-    archivePerson, restorePerson, archivedList,
+    archivePerson, restorePerson, archivedList, claimNewDdMarks,
 } from '../../data/payroll/roster.js';
 import { keyFromMaster } from '../../data/payroll/names.js';
 import { validate as validateExtra } from '../../data/payroll/extras.js';
 import { buildPayrollWorkbook, buildComparisonWorkbook } from '../../data/payroll/excelOut.js';
 import {
-    loadPayrollMeta, setPayrollPassword, verifyPayrollPassword, nameAliasesFromMeta,
-    loadRoster, saveRoster, saveRun, loadLatestRunSummary, loadRunHistory,
+    nameAliasesFromMeta, loadPayroll, saveRoster, saveRun, loadLatestRunSummary, loadRunHistory,
 } from '../../data/payroll/payrollStore.js';
+import {
+    checkPayrollGate, unlockPayroll, setPayrollPassword, lockPayroll, onPayrollLocked,
+} from '../../data/payroll/payrollApi.js';
+import { serverPinCheck } from '../../data/pinAuth';
 import {
     loadQueuedAdds, saveQueuedAdds, activeQueueItems, consumedQueueItems,
     seedAdjustmentsFromQueue, requeueItem, validateQueueItem,
 } from '../../data/payroll/queuedAdds.js';
 import { logError } from '../../data/logger.js';
-import { watchdogWrite } from '../../data/firestoreRevive';
 import { db } from '../../firebase';
 import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
 import { cardHours } from '../../data/timecards';
@@ -45,10 +48,11 @@ import { otMathText, otTotals } from '../../data/payroll/otMath.js';
 
 const LOCS = ['WG', 'MH'];
 const LOC_NAMES = { WG: 'Webster Groves', MH: 'Maryland Heights' };
-const STEPS = ['Import', 'People & Direct Deposit', 'Pay adds', 'Tips', 'Review', 'Create docs', '📝 Notes'];
+const STEPS = ['Import', 'People & Direct Deposit', 'Pay adds', 'Tips', 'Review', 'Create docs', '✉️ Summary', '📝 Notes'];
 // Notes tab (2026-08-29): reachable any day, no Toast import needed —
 // reminders like "Edith needs vacation pay" live there with author + stamp.
 const NOTES_STEP = STEPS.length - 1;
+const SUMMARY_STEP = NOTES_STEP - 1;
 const UNLOCK_KEY = 'ddmau:payrollUnlocked';
 
 const money = (cents) => (cents < 0 ? '-' : '') + '$' + (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -76,6 +80,12 @@ function guessPeriod(names) {
     return '';
 }
 
+// Small slanted red "New" beside someone on payroll for the first time
+// (2026-12-29, Andrew). Goes away by itself at the next payroll.
+function NewTag() {
+    return <span title="First time on payroll" className="inline-block ml-1 -rotate-12 align-super text-[9px] leading-none font-bold text-red-600">New</span>;
+}
+
 // ───────────────────── queued pay adds (standing list) ───────────────────
 // (2026-08-10, Andrew: "update as we need before we run payroll so we dont
 // forget".) Editable any time the panel is unlocked; every edit persists
@@ -83,9 +93,10 @@ function guessPeriod(names) {
 // step and marks them used — used items keep a Requeue button in case a
 // run gets scrapped. Row layout intentionally mirrors the run's Pay Adds
 // editor so the two feel like the same thing.
-function QueuedPayAdds({ queue, peopleByLoc, staffName, mintId, onChange, saveState = 'idle', onRetry }) {
+function QueuedPayAdds({ queue, peopleByLoc, staffName, mintId, onChange, saveState = 'idle', onRetry, onReload }) {
     const [showUsed, setShowUsed] = useState(false);
     if (queue === null) return <div className="mt-3 text-[11px] text-dd-text-2">Loading queued pay adds…</div>;
+    if (queue.__error) return <div className="mt-3 text-[11px] text-red-700">Couldn't load the queued pay adds. <button type="button" onClick={onReload} className="font-bold underline">Try again</button></div>;
     const items = queue.items || [];
     const active = activeQueueItems(items);
     const used = consumedQueueItems(items);
@@ -196,50 +207,73 @@ function QueuedPayAdds({ queue, peopleByLoc, staffName, mintId, onChange, saveSt
 }
 
 // ───────────────────────────── password gate ─────────────────────────────
-function PayrollGate({ onUnlock, onClose, staffName }) {
-    const [meta, setMeta] = useState(undefined); // undefined=loading, null=none, obj=set
+// The server decides (functions/payrollService.js): an owner's sign-in pass plus
+// the payroll password. Someone whose pass ran out types their PIN first.
+const waitText = (ms) => (ms > 90_000 ? `${Math.ceil(ms / 60_000)} minutes` : `${Math.max(1, Math.ceil(ms / 1000))} seconds`);
+const GATE_ERRORS = {
+    offline: "Couldn't reach payroll. Check your connection and try again.",
+    denied: 'Payroll is owner-only.',
+    test_mode: 'Payroll is off in test mode.',
+};
+const MIN_PASSWORD = 8;            // same as the server
+const inputCls = 'w-full mb-3 px-3 py-2 text-base border border-dd-line rounded-lg';
+
+function PayrollGate({ onUnlock, onClose, staffId }) {
+    // checking | need_pin | need_password | not_set | offline | denied | test_mode
+    const [mode, setMode] = useState('checking');
+    const [pin, setPin] = useState('');
     const [pw, setPw] = useState('');
     const [pw2, setPw2] = useState('');
+    const [msg, setMsg] = useState('');
     const [busy, setBusy] = useState(false);
+    const aliveRef = useRef(true);
 
+    const check = async () => {
+        setMode('checking'); setMsg('');
+        const r = await checkPayrollGate(staffId);
+        if (!aliveRef.current) return;
+        // A lockout still shows the password box; the next try says how long.
+        setMode(GATE_ERRORS[r.reason] || r.reason === 'need_pin' || r.reason === 'not_set' ? r.reason : 'need_password');
+    };
     useEffect(() => {
-        let alive = true;
-        loadPayrollMeta().then((m) => { if (alive) setMeta(m); });
-        return () => { alive = false; };
-    }, []);
-
-    const reload = () => { setMeta(undefined); loadPayrollMeta().then(setMeta); };
-    // A read FAILURE must not be mistaken for "no password set" — that would
-    // fail OPEN (offer to set a fresh password while offline). loadPayrollMeta
-    // returns {__error:true} on failure, null only when the doc truly is absent.
-    const loadErr = !!(meta && meta.__error);
-    const needsSetup = !loadErr && (meta === null || (meta && !meta.passwordHash));
+        aliveRef.current = true;
+        check();
+        return () => { aliveRef.current = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [staffId]);
 
     const submit = async () => {
         if (busy) return;
-        if (needsSetup) {
-            if (pw.length < 4) { toast('Password must be at least 4 characters.'); return; }
-            if (pw !== pw2) { toast('Passwords don\'t match.'); return; }
-            setBusy(true);
-            try {
-                await setPayrollPassword(pw, staffName);
-                toast('Payroll password set.');
-                onUnlock();
-            } catch (e) {
-                toast('Could not save the password. ' + (e?.message || ''));
-            } finally { setBusy(false); }
-            return;
+        setMsg('');
+        if (mode === 'need_pin' && !/^\d{4}$/.test(pin)) { setMsg('Your PIN is 4 numbers.'); return; }
+        if (mode === 'need_password' && !pw) { setMsg('Type the payroll password.'); return; }
+        if (mode === 'not_set') {
+            if (pw.length < MIN_PASSWORD) { setMsg(`Use at least ${MIN_PASSWORD} characters.`); return; }
+            if (pw !== pw2) { setMsg("The passwords don't match."); return; }
         }
         setBusy(true);
         try {
-            const ok = await verifyPayrollPassword(pw, meta);
-            if (ok) {
-                onUnlock();
-            } else {
-                toast('Incorrect payroll password.');
+            if (mode === 'need_pin') {
+                const r = await serverPinCheck(pin, { expectStaffId: staffId });
+                if (!aliveRef.current) return;
+                setPin('');
+                if (r.ok) { await check(); return; }
+                setMsg(r.reason === 'locked' ? `Too many wrong tries. Wait ${waitText(r.lockedMs || 0)}.`
+                    : r.reason === 'offline' ? GATE_ERRORS.offline
+                        : r.reason === 'test_mode' ? GATE_ERRORS.test_mode : 'Wrong PIN.');
+                return;
             }
-        } finally { setBusy(false); }
+            const r = mode === 'not_set' ? await setPayrollPassword(staffId, pw) : await unlockPayroll(staffId, pw);
+            if (!aliveRef.current) { if (r.ok) lockPayroll(); return; }
+            if (r.ok) { onUnlock(); return; }
+            if (r.reason === 'wrong_password') { setPw(''); setMsg('Wrong payroll password.'); }
+            else if (r.reason === 'locked') { setPw(''); setMsg(`Too many wrong tries. Wait ${waitText(r.lockedMs || 0)}.`); }
+            else if (r.reason === 'need_pin' || r.reason === 'not_set') setMode(r.reason);
+            else setMsg(GATE_ERRORS[r.reason] || GATE_ERRORS.offline);
+        } finally { if (aliveRef.current) setBusy(false); }
     };
+    const onEnter = (e) => { if (e.key === 'Enter') submit(); };
+    const failed = !!GATE_ERRORS[mode];
 
     return (
         <ModalPortal onBackPress={() => {}}>
@@ -253,41 +287,86 @@ function PayrollGate({ onUnlock, onClose, staffName }) {
                         <button onClick={onClose} aria-label="Close"
                             className="w-8 h-8 rounded-lg bg-dd-bg text-dd-text-2 hover:bg-dd-sage-50 text-lg flex-shrink-0">×</button>
                     </div>
-                    {meta === undefined ? (
-                        <p className="text-sm text-dd-text-2 py-4">Checking…</p>
-                    ) : loadErr ? (
+                    {mode === 'checking' && <p className="text-sm text-dd-text-2 py-4">Checking…</p>}
+                    {failed && (
                         <>
-                            <p className="text-sm text-red-700 mb-3">Couldn't reach payroll. Check your connection and try again.</p>
-                            <button onClick={reload} className="w-full py-2.5 rounded-lg bg-dd-green text-white font-bold">Try again</button>
+                            <p className="text-sm text-red-700 mb-3">{GATE_ERRORS[mode]}</p>
+                            {mode === 'offline' && <button onClick={check} className="w-full py-2.5 rounded-lg bg-dd-green text-white font-bold">Try again</button>}
                         </>
-                    ) : needsSetup ? (
+                    )}
+                    {mode === 'need_pin' && (
+                        <>
+                            <p className="text-sm text-dd-text-2 mb-3">First type your own PIN, the one you sign in with.</p>
+                            <input type="password" inputMode="numeric" autoComplete="off" autoFocus maxLength={4} value={pin} placeholder="Your PIN"
+                                onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} onKeyDown={onEnter} className={inputCls} />
+                        </>
+                    )}
+                    {mode === 'not_set' && (
                         <>
                             <p className="text-sm text-dd-text-2 mb-3">
                                 Set a payroll password. You and Julie will enter it every time you open payroll.
                             </p>
-                            <input type="password" value={pw} onChange={(e) => setPw(e.target.value)}
-                                placeholder="New payroll password"
-                                className="w-full mb-2 px-3 py-2 text-base border border-dd-line rounded-lg" />
-                            <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)}
-                                placeholder="Confirm password"
-                                onKeyDown={(e) => e.key === 'Enter' && submit()}
-                                className="w-full mb-3 px-3 py-2 text-base border border-dd-line rounded-lg" />
+                            <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)}
+                                placeholder="New payroll password" className={inputCls} />
+                            <input type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)}
+                                placeholder="Confirm password" onKeyDown={onEnter} className={inputCls} />
                         </>
-                    ) : (
+                    )}
+                    {mode === 'need_password' && (
                         <>
                             <p className="text-sm text-dd-text-2 mb-3">Enter the payroll password to continue.</p>
                             <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)}
-                                placeholder="Payroll password"
-                                onKeyDown={(e) => e.key === 'Enter' && submit()}
-                                className="w-full mb-3 px-3 py-2 text-base border border-dd-line rounded-lg" />
+                                placeholder="Payroll password" onKeyDown={onEnter} className={inputCls} />
                         </>
                     )}
-                    {meta !== undefined && !loadErr && (
+                    {msg && <p role="alert" className="text-sm text-red-700 mb-3">{msg}</p>}
+                    {mode !== 'checking' && !failed && (
                         <button onClick={submit} disabled={busy}
                             className="w-full py-2.5 rounded-lg bg-dd-green text-white font-bold disabled:opacity-50">
-                            {busy ? '…' : (needsSetup ? 'Set password & open' : 'Unlock')}
+                            {busy ? 'Checking…' : (mode === 'not_set' ? 'Set password & open' : mode === 'need_pin' ? 'Next' : 'Unlock')}
                         </button>
                     )}
+                </div>
+            </div>
+        </ModalPortal>
+    );
+}
+
+function ChangePassword({ staffId, onClose }) {
+    const [cur, setCur] = useState('');
+    const [pw, setPw] = useState('');
+    const [pw2, setPw2] = useState('');
+    const [msg, setMsg] = useState('');
+    const [busy, setBusy] = useState(false);
+    const save = async () => {
+        if (busy) return;
+        if (!cur) { setMsg('Type the current password.'); return; }
+        if (pw.length < MIN_PASSWORD) { setMsg(`Use at least ${MIN_PASSWORD} characters.`); return; }
+        if (pw !== pw2) { setMsg("The new passwords don't match."); return; }
+        if (pw === cur) { setMsg('Pick a password that is different from the current one.'); return; }
+        setBusy(true); setMsg('');
+        const r = await setPayrollPassword(staffId, pw, cur);
+        setBusy(false);
+        if (r.ok) { toast('Payroll password changed. Tell the other owner.'); onClose(); return; }
+        setMsg(r.reason === 'wrong_password' ? 'The current password is wrong.'
+            : r.reason === 'locked' ? `Too many wrong tries. Wait ${waitText(r.lockedMs || 0)}.`
+                : r.reason === 'need_pin' ? 'Close payroll, open it again, then change the password.'
+                    : (GATE_ERRORS[r.reason] || GATE_ERRORS.offline));
+    };
+    return (
+        <ModalPortal onBackPress={() => { if (!busy) onClose(); }}>
+            <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4">
+                <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-2xl bg-white shadow-xl border border-dd-line p-5">
+                    <h3 className="text-base font-bold text-dd-text mb-3">Change payroll password</h3>
+                    <input type="password" autoComplete="off" value={cur} onChange={(e) => setCur(e.target.value)} placeholder="Current password" className={inputCls} />
+                    <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="New password" className={inputCls} />
+                    <input type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} placeholder="New password again"
+                        onKeyDown={(e) => { if (e.key === 'Enter') save(); }} className={inputCls} />
+                    {msg && <p role="alert" className="text-sm text-red-700 mb-3">{msg}</p>}
+                    <div className="flex justify-end gap-2">
+                        <button type="button" disabled={busy} onClick={onClose} className="px-4 py-2 rounded-lg border border-dd-line text-sm font-bold text-dd-text disabled:opacity-40">Cancel</button>
+                        <button type="button" disabled={busy} onClick={save} className="px-4 py-2 rounded-lg bg-dd-green text-white text-sm font-bold disabled:opacity-50">{busy ? 'Saving…' : 'Change password'}</button>
+                    </div>
                 </div>
             </div>
         </ModalPortal>
@@ -385,6 +464,7 @@ function BulkHolidayAdd({ people, existingHolidayKeys, workedHours, onAdd }) {
 // ───────────────────────────── main wizard ─────────────────────────────
 export default function PayrollPanel({ language, staffName, staffList, onClose }) {
     const owner = isAdmin(staffName, staffList);
+    const myId = (Array.isArray(staffList) ? staffList : []).find((x) => x && x.name === staffName)?.id ?? null;
     // In memory ONLY (2026-12-29, Andrew: "payroll just opened up without a
     // password"). This used to be remembered in sessionStorage, so one unlock
     // survived Close, sign-out and even a different person signing in, until
@@ -393,7 +473,11 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
     useEffect(() => {
         // Clear the flag older versions left behind.
         try { sessionStorage.removeItem(UNLOCK_KEY); } catch { /* ignore */ }
+        // The server ended this pass (password changed, or 12 hours passed):
+        // ask again. The wizard's own work stays put underneath.
+        return onPayrollLocked(() => setUnlocked(false));
     }, []);
+    const [changePw, setChangePw] = useState(false);
 
     const [meta, setMeta] = useState(null);
     const [step, setStep] = useState(0);
@@ -427,11 +511,12 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
     // Operations 2026-07-01 mount crash). Holds the latest unsaved queue
     // items; null = clean. The queue autosave block further down owns it.
     const queueDirtyRef = useRef(null);
+    const queueSendingRef = useRef(0);      // queue saves on their way to the server
     const hasWorkRef = useRef(false);
     hasWorkRef.current = !!(parsed || pending.length || adjustments.length || generated
         // A queue save still debouncing counts as work — the pagehide flush
         // usually lands it, but the beforeunload confirm buys it time.
-        || queueDirtyRef.current != null);
+        || queueDirtyRef.current != null || queueSendingRef.current > 0);
 
     // ── Run history + resume (Andrew 2026-07-28: "once i create a payroll
     // doc can the payroll automatically save in a history tab … so i can
@@ -454,23 +539,24 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
     // period import pulls every queued item into that run's Pay Adds step.
     const [queue, setQueue] = useState(null);          // null = loading
     const queueIdRef = useRef(0);
+    const applyQueueLoad = (q) => {
+        // Keep the local id counter ahead of stored ids.
+        for (const it of q.items) {
+            const m = /^q_(\d+)$/.exec(it.id || '');
+            if (m) queueIdRef.current = Math.max(queueIdRef.current, Number(m[1]) + 1);
+        }
+        // Keep a list we already have (2026-08-11 audit): doImport can fetch the
+        // queue itself and persistQueue() the consumed markers BEFORE this load
+        // resolves — letting the stale load land would clobber those markers and
+        // re-offer items already in the run (double-add on tap). A FAILED load
+        // shows Try again, never an empty list: adding to an empty list would
+        // save over the real one.
+        setQueue((prev) => (prev && !prev.__error ? prev : q));
+    };
     useEffect(() => {
         if (!unlocked) return;
         let alive = true;
-        loadQueuedAdds().then((q) => {
-            if (!alive) return;
-            // Keep the local id counter ahead of stored ids.
-            for (const it of q.items) {
-                const m = /^q_(\d+)$/.exec(it.id || '');
-                if (m) queueIdRef.current = Math.max(queueIdRef.current, Number(m[1]) + 1);
-            }
-            // prev ?? q, not q (2026-08-11 audit): doImport can fetch the
-            // queue itself and persistQueue() the consumed markers BEFORE
-            // this initial load resolves — letting the stale load land would
-            // clobber those markers and the step-2 banner would re-offer
-            // items already seeded into the run (double-add on tap).
-            setQueue(prev => prev ?? q);
-        });
+        loadQueuedAdds().then((q) => { if (alive) applyQueueLoad(q); });
         return () => { alive = false; };
     }, [unlocked]);
     // Autosave, no save button (2026-08-10, Andrew: "do we need a save
@@ -489,7 +575,9 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
         const items = queueDirtyRef.current;
         queueDirtyRef.current = null;
         setQueueSaveState('saving');
-        saveQueuedAdds(items, staffName)
+        queueSendingRef.current += 1;
+        saveQueuedAdds(items)
+            .finally(() => { queueSendingRef.current -= 1; })
             .then(() => { if (queueDirtyRef.current == null) setQueueSaveState('saved'); })
             .catch((e) => {
                 // Keep the failed items dirty unless a newer edit superseded them.
@@ -513,6 +601,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
             document.removeEventListener('visibilitychange', onHide);
             window.removeEventListener('pagehide', onHide);
             flushQueueSaveRef.current();   // unmount (closing the panel) flushes too
+            lockPayroll();                 // after the flush took its pass
         };
     }, []);
     const resumeRun = (run) => {
@@ -692,17 +781,17 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
         if (!unlocked) return;
         let alive = true;
         (async () => {
-            const [r, m] = await Promise.all([loadRoster(), loadPayrollMeta()]);
+            const r = await loadPayroll();
             if (!alive) return;
-            rosterRef.current = r;
-            setMeta(m);
+            rosterRef.current = r.roster;
+            setMeta(r.meta);
             bump();
         })();
         return () => { alive = false; };
     }, [unlocked]);
 
     if (!owner) return <p className="text-sm text-dd-text-2 px-1 py-2">Payroll is owner-only.</p>;
-    if (!unlocked) return <PayrollGate staffName={staffName} onUnlock={() => setUnlocked(true)} onClose={onClose} />;
+    if (!unlocked) return <PayrollGate staffId={myId} onUnlock={() => setUnlocked(true)} onClose={onClose} />;
     if (!rosterRef.current) return <p className="text-sm text-dd-text-2 px-1 py-2">Loading payroll…</p>;
     // Read FAILURE (offline/flaky) — block the wizard entirely (2026-07-26
     // audit): proceeding on a blank roster meant the next save silently
@@ -799,6 +888,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
     // just on payroll day. With no import, Toast-derived columns (hours, Toast
     // rate, NEW flags) simply show "—"; the rate shown is the last known rate.
     const rosterView = buildRosterView(roster, imported ? parsed.exports.employees : { WG: {}, MH: {} });
+    const newKeys = new Set(LOCS.flatMap((loc) => rosterView[loc].people.filter((p) => p.is_new).map((p) => `${loc}|${p.key}`)));
 
     // Effective "natural" rate = this period's Toast rate, else the last known
     // rate. An override is anything the owner types that differs from it.
@@ -856,6 +946,14 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
             const guessed = guessPeriod(pending.map((f) => f.name));
             const isNewPeriod = !!guessed && guessed !== period;
             const per = guessed || period;
+            // Queued pay adds must be in hand BEFORE a new period starts, or the
+            // run would quietly go without them (2026-08-11: two were missed).
+            let liveQueue = queue && !queue.__error ? queue : null;
+            if (isNewPeriod && !liveQueue) {
+                liveQueue = await loadQueuedAdds();
+                if (liveQueue.__error) throw new Error('the queued pay adds could not be loaded. Check your internet and press Import again.');
+                applyQueueLoad(liveQueue);
+            }
             const defaults = staffDefaultsByKey(staffList);
             const cameBack = [];
             for (const loc of LOCS) {
@@ -863,6 +961,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                 for (const a of archivedList(roster, loc)) if (emps[a.key]) cameBack.push(`${a.first} ${a.last}`);
                 syncWithToast(roster, loc, emps, per, defaults);
             }
+            claimNewDdMarks(roster, per);
             await saveRoster(roster);     // new names persist (section pre-filled or null)
             // Warm the heavy doc-generation chunks NOW, while THIS bundle is known
             // good, so "Create docs" later resolves exceljs/jszip from cache and
@@ -884,12 +983,6 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                 // standing queue instead of empty — every reminder written
                 // down mid-period lands in this run's Pay Adds step and is
                 // marked used (visible + requeue-able in the queue history).
-                // FRESH queue read at import time (2026-08-11 — Andrew's two
-                // backpay adds missed the run). The state copy is null until
-                // the async load finishes, so unlock-then-import-fast seeded
-                // from an EMPTY queue and silently dropped every reminder.
-                // Awaiting the doc here makes the seed authoritative.
-                const liveQueue = queue ?? (await loadQueuedAdds().catch(() => null));
                 const seeded = seedAdjustmentsFromQueue(
                     liveQueue?.items || [], guessed || period,
                     () => `adj_${adjIdRef.current++}`);
@@ -914,6 +1007,15 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
     const editPerson = (loc, key, field, val) => {
         upsertPerson(roster, loc, key, { [field]: val });
         bump();
+    };
+    // "New DD": their bank account changed, so say so in the accountant summary
+    // (2026-12-29, Andrew). Belongs to this period, or the next one imported.
+    const ddMark = imported && period ? period : 'next';
+    const toggleNewDd = (loc, p) => {
+        const on = p.dd_new !== ddMark;
+        upsertPerson(roster, loc, p.key, on ? { direct_deposit: true, dd_new: ddMark } : { dd_new: '' });
+        bump();
+        persistRosterQuiet();
     };
     // Editing the pay rate PINS a per-person master rate (rate_override) that wins
     // over Toast in the engine AND persists across every future period until it's
@@ -987,7 +1089,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
         setBusy(true);
         const moved = list.filter((x) => archivePerson(roster, x.loc, x.key, stamp));
         try {
-            await watchdogWrite(saveRoster(roster));
+            await saveRoster(roster);
             toast(`${moved.length} removed from the payroll list.`);
             closeEditList();
         } catch (e) {
@@ -1003,7 +1105,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
         setBusy(true);
         restorePerson(roster, loc, p.key);
         try {
-            await watchdogWrite(saveRoster(roster));
+            await saveRoster(roster);
             toast(`${p.first} ${p.last} is back on the list.`);
         } catch (e) {
             archivePerson(roster, loc, p.key, { by: before.archived_by, at: before.archived_at });
@@ -1168,6 +1270,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                     <p className="text-xs text-dd-text-2 mb-3">
                         Pick the <b>4 files</b> from Toast: WG + MH payroll exports and WG + MH Sales Summaries.
                         Rates and names come from these files. Nothing leaves this device except the run you save.
+                        {' '}<button type="button" onClick={() => setChangePw(true)} className="underline font-bold text-dd-text-2">Change password</button>
                     </p>
                     <div className="flex flex-wrap items-end gap-3">
                         <label className="block">
@@ -1228,6 +1331,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                         onChange={(items) => persistQueue(items)}
                         saveState={queueSaveState}
                         onRetry={() => flushQueueSaveRef.current()}
+                        onReload={() => loadQueuedAdds().then(applyQueueLoad)}
                         peopleByLoc={Object.fromEntries(LOCS.map((loc) => [loc,
                             (rosterView[loc].people || [])
                                 .filter((p) => p.section === 'FOH' || p.section === 'BOH')
@@ -1278,7 +1382,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                 <button type="button" onClick={() => setEditList(true)} className="px-3 py-1.5 rounded-lg border border-dd-line text-xs font-bold text-dd-text">✏️ Edit list</button>
                             )}
                         </div>
-                        <p className="text-xs text-dd-text-2">This list is live — what you set carries to every future payroll. Set anyone marked <span className="text-red-600 font-bold">NEW</span> (FOH/BOH + Direct Deposit). Hours come from Toast; the <b>pay rate</b> defaults to Toast but you can change it here. <b>A rate you set becomes that person's master rate</b> — it stays at that price every period (even if Toast later reports something else) until you change it again or tap <b>↺</b> to go back to Toast. Rows where the master rate differs from the current Toast Rate are highlighted <span className="text-red-600 font-bold">red</span>.</p>
+                        <p className="text-xs text-dd-text-2">This list is live — what you set carries to every future payroll. Set anyone marked <span className="text-red-600 font-bold">NEEDS SETUP</span> (FOH/BOH + Direct Deposit). Hours come from Toast; the <b>pay rate</b> defaults to Toast but you can change it here. <b>A rate you set becomes that person's master rate</b> — it stays at that price every period (even if Toast later reports something else) until you change it again or tap <b>↺</b> to go back to Toast. Rows where the master rate differs from the current Toast Rate are highlighted <span className="text-red-600 font-bold">red</span>.</p>
                     </div>
                     {editList && (
                         <div className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2">
@@ -1294,7 +1398,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                 <table className="w-full text-[11px]">
                                     <thead><tr className="text-left text-dd-text-2">
                                         <th className="py-1 pr-2">Name (Toast)</th><th className="px-1 text-right">Hrs</th><th className="px-1 text-right">Pay Rate</th><th className="px-1 text-right">Toast Rate</th>
-                                        <th className="px-1">Section</th><th className="px-1">DD</th><th className="px-1">In pool</th>
+                                        <th className="px-1">Section</th><th className="px-1">DD</th><th className="px-1">New account</th><th className="px-1">In pool</th>
                                     </tr></thead>
                                     <tbody>
                                         {rosterView[loc].people.map((p) => (
@@ -1308,7 +1412,8 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                                             <span>{p.first} {p.last}</span>
                                                         </label>
                                                     ) : <>{p.first} {p.last}</>}
-                                                    {p.needs_setup && <span className="ml-1 text-red-600 font-bold">NEW</span>}
+                                                    {p.is_new && <NewTag />}
+                                                    {p.needs_setup && <span className="ml-1 text-red-600 font-bold">NEEDS SETUP</span>}
                                                     {p.back_from_archive && <span className="ml-1 text-amber-700 font-bold">BACK: check pay + DD</span>}
                                                     {editList && whyCantRemove(loc, p)
                                                         ? <span className="ml-1 text-dd-text-2">({whyCantRemove(loc, p)}, can't remove)</span>
@@ -1388,12 +1493,17 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                                         <option value="">— set —</option><option value="FOH">FOH</option><option value="BOH">BOH</option>
                                                     </select>
                                                 </td>
-                                                <td className="px-1 text-center"><input type="checkbox" checked={!!p.direct_deposit} onChange={(e) => editPerson(loc, p.key, 'direct_deposit', e.target.checked)} /></td>
+                                                <td className="px-1 text-center"><input type="checkbox" checked={!!p.direct_deposit} onChange={(e) => editPerson(loc, p.key, 'direct_deposit', e.target.checked)} aria-label={`${p.first} ${p.last} direct deposit`} /></td>
+                                                <td className="px-1 text-center">
+                                                    <button type="button" aria-pressed={p.dd_new === ddMark} aria-label={`${p.first} ${p.last} has a new direct deposit account`}
+                                                        onClick={() => toggleNewDd(loc, p)}
+                                                        className={`whitespace-nowrap rounded border px-1.5 py-1 text-[10px] font-bold ${p.dd_new === ddMark ? 'border-red-600 bg-red-50 text-red-700' : 'border-dd-line text-dd-text-2'}`}>New DD</button>
+                                                </td>
                                                 <td className="px-1 text-center"><input type="checkbox" checked={!p.no_tip} onChange={(e) => editPerson(loc, p.key, 'no_tip', !e.target.checked)} /></td>
                                             </tr>
                                             </Fragment>
                                         ))}
-                                        {!rosterView[loc].people.length && <tr><td colSpan={7} className="text-dd-text-2 py-1">no one yet</td></tr>}
+                                        {!rosterView[loc].people.length && <tr><td colSpan={8} className="text-dd-text-2 py-1">no one yet</td></tr>}
                                     </tbody>
                                 </table>
                             </div>
@@ -1479,6 +1589,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                         onChange={(items) => persistQueue(items)}
                         saveState={queueSaveState}
                         onRetry={() => flushQueueSaveRef.current()}
+                        onReload={() => loadQueuedAdds().then(applyQueueLoad)}
                         peopleByLoc={Object.fromEntries(LOCS.map((loc) => [loc,
                             (rosterView[loc].people || [])
                                 .filter((p) => p.section === 'FOH' || p.section === 'BOH')
@@ -1669,7 +1780,7 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                                                 {res.sections[sec].rows.map((r) => (
                                                     <Fragment key={r.key}>
                                                     <tr className={(!r.multi_rate && r.toast_rate != null && Math.abs(r.rate - r.toast_rate) > 0.005) ? 'bg-red-100' : (r.multi_line ? 'bg-amber-50' : '')}>
-                                                        <td className="pr-2">{r.display_first} {r.display_last}{r.no_tip ? <span className="text-dd-text-2"> (no tips)</span> : ''}</td>
+                                                        <td className="pr-2">{r.display_first} {r.display_last}{newKeys.has(`${loc}|${r.key}`) && <NewTag />}{r.no_tip ? <span className="text-dd-text-2"> (no tips)</span> : ''}</td>
                                                         <td className="text-right px-1" title={r.multi_rate ? 'Weighted average of their job rates — each job is paid at its own rate (lines below)' : undefined}>{r.multi_rate ? '~' : ''}${h2(r.rate)}</td>
                                                         <td className="text-right px-1">{h2(r.total_hours)}</td>
                                                         <td className="text-right px-1">{money(r.tip_cents)}</td>
@@ -1816,6 +1927,12 @@ export default function PayrollPanel({ language, staffName, staffList, onClose }
                         </div>
                     </div>
                 </ModalPortal>
+            )}
+
+            {changePw && <ChangePassword staffId={myId} onClose={() => setChangePw(false)} />}
+
+            {step === SUMMARY_STEP && live && (
+                <PayrollSummary period={period} results={live.results} roster={roster} rosterRev={rev} newKeys={newKeys} />
             )}
 
             {step === NOTES_STEP && (

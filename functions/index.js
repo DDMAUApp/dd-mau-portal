@@ -7462,3 +7462,13 @@ const _pinService = makePinService({ onCall, HttpsError, db, FieldValue, logger 
 exports.pinCheck = _pinService.pinCheck;
 exports.ownerStaffPins = _pinService.ownerStaffPins;
 exports.pickFreePin = _pinService.pickFreePin;
+
+// Payroll reads and saves (2026-12-29). See payrollService.js.
+const { makePayrollService } = require("./payrollService");
+const _payroll = makePayrollService({
+    onCall, HttpsError, db, FieldValue, logger,
+    readPass: _pinService.readPass, ticketKey: _pinService.ticketKey,
+});
+exports.payrollUnlock = _payroll.payrollUnlock;
+exports.payrollSetPassword = _payroll.payrollSetPassword;
+exports.payrollData = _payroll.payrollData;
