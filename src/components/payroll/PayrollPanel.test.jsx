@@ -5,7 +5,7 @@
 // covered by engine.test.js + the local parity harness; this guards the UI shell.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 
 vi.mock('../../data/payroll/payrollStore.js', () => ({
     loadPayrollMeta: vi.fn().mockResolvedValue(null),
@@ -27,6 +27,18 @@ vi.mock('../../capacitor-bridge', () => ({
 vi.mock('../../toast', () => ({ toast: vi.fn() }));
 
 import PayrollPanel from './PayrollPanel';
+import { loadPayrollMeta, verifyPayrollPassword } from '../../data/payroll/payrollStore.js';
+
+// Opens the panel the way an owner does: through the password gate.
+async function renderUnlocked() {
+    loadPayrollMeta.mockResolvedValueOnce({ passwordHash: 'h', passwordSalt: 's' });
+    verifyPayrollPassword.mockResolvedValueOnce(true);
+    const view = render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+    fireEvent.change(await screen.findByPlaceholderText('Payroll password'), { target: { value: 'test-pw' } });
+    fireEvent.click(screen.getByText('Unlock'));
+    await screen.findByText(/Import this period's Toast files/i);
+    return view;
+}
 
 const OWNER = [{ id: 40, name: 'Andrew' }, { id: 41, name: 'Julie' }];
 
@@ -45,11 +57,31 @@ describe('PayrollPanel shell', () => {
         expect(await screen.findByText(/Set a payroll password/i)).toBeTruthy();
     });
 
-    it('skips the gate when the session is already unlocked', async () => {
-        sessionStorage.setItem('ddmau:payrollUnlocked', '1');
+    it('asks for the password again every time it is opened', async () => {
+        const { unmount } = await renderUnlocked();
+        expect(sessionStorage.getItem('ddmau:payrollUnlocked')).toBeNull();
+        unmount();                                   // Close / sign out
+        loadPayrollMeta.mockResolvedValueOnce({ passwordHash: 'h', passwordSalt: 's' });
         render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
-        // No gate; lands on the wizard's first step (Import).
-        expect(await screen.findByText(/Import this period's Toast files/i)).toBeTruthy();
+        expect(await screen.findByPlaceholderText('Payroll password')).toBeTruthy();
+        expect(screen.queryByText(/Import this period's Toast files/i)).toBeNull();
+    });
+
+    it('ignores and clears an unlock flag left by an older version', async () => {
+        sessionStorage.setItem('ddmau:payrollUnlocked', '1');
+        loadPayrollMeta.mockResolvedValueOnce({ passwordHash: 'h', passwordSalt: 's' });
+        render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+        expect(await screen.findByPlaceholderText('Payroll password')).toBeTruthy();
+        expect(sessionStorage.getItem('ddmau:payrollUnlocked')).toBeNull();
+    });
+
+    it('stays locked on a wrong password', async () => {
+        loadPayrollMeta.mockResolvedValueOnce({ passwordHash: 'h', passwordSalt: 's' });
+        render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+        fireEvent.change(await screen.findByPlaceholderText('Payroll password'), { target: { value: 'nope' } });
+        fireEvent.click(screen.getByText('Unlock'));
+        await waitFor(() => expect(verifyPayrollPassword).toHaveBeenCalled());
+        expect(screen.queryByText(/Import this period's Toast files/i)).toBeNull();
     });
 });
 
@@ -75,12 +107,10 @@ vi.mock('../../data/payroll/payrollNotes.js', () => {
     };
 });
 
-import { fireEvent, waitFor } from '@testing-library/react';
 
 describe('PayrollPanel notes tab', () => {
     it('adds a note with author + stamp, toggles done with strike-through', async () => {
-        sessionStorage.setItem('ddmau:payrollUnlocked', '1');
-        render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+        await renderUnlocked();
         // open the Notes tab
         const tab = await screen.findByText(/📝 Notes/);
         fireEvent.click(tab);
@@ -105,8 +135,7 @@ describe('PayrollPanel notes tab', () => {
 
 describe('PayrollPanel notes popup on People & DD', () => {
     it('pops open reminders when entering People & Direct Deposit, once per session', async () => {
-        sessionStorage.setItem('ddmau:payrollUnlocked', '1');
-        render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+        await renderUnlocked();
         // seed a note via the Notes tab
         fireEvent.click(await screen.findByText(/📝 Notes/));
         const ta = await screen.findByPlaceholderText(/Write a note or reminder/i);
@@ -132,7 +161,6 @@ import * as store from '../../data/payroll/payrollStore.js';
 
 describe('People & DD page shows both jobs’ pay', () => {
     it('one line per job with its rate; master lock on its own line; typing locks one job', async () => {
-        sessionStorage.setItem('ddmau:payrollUnlocked', '1');
         store.loadRoster.mockResolvedValueOnce({
             version: 1,
             WG: { people: {}, salary: [] },
@@ -141,7 +169,7 @@ describe('People & DD page shows both jobs’ pay', () => {
                 last_jobs: [{ key: 'lead', label: 'Lead', toast_rate: null }, { key: 'cashier', label: 'Cashier', toast_rate: 12 }],
             } }, salary: [] },
         });
-        render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+        await renderUnlocked();
         await screen.findByText(/Import this period's Toast files/i);
         fireEvent.click(screen.getAllByText(/People/i)[0]);
         const lead = await screen.findByLabelText('Lead pay rate');
@@ -173,10 +201,9 @@ describe('People & DD edit list', () => {
         MH: { people: {}, salary: [] },
     });
     const open = async () => {
-        sessionStorage.setItem('ddmau:payrollUnlocked', '1');
         store.loadRoster.mockResolvedValueOnce(two());
         store.saveRoster.mockClear();
-        render(<PayrollPanel language="en" staffName="Andrew" staffList={OWNER} />);
+        await renderUnlocked();
         await screen.findByText(/Import this period's Toast files/i);
         fireEvent.click(screen.getAllByText(/People/i)[0]);
         fireEvent.click(await screen.findByText(/Edit list/));

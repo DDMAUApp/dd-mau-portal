@@ -223,7 +223,6 @@ function PayrollGate({ onUnlock, onClose, staffName }) {
             setBusy(true);
             try {
                 await setPayrollPassword(pw, staffName);
-                try { sessionStorage.setItem(UNLOCK_KEY, '1'); } catch { /* ignore */ }
                 toast('Payroll password set.');
                 onUnlock();
             } catch (e) {
@@ -235,7 +234,6 @@ function PayrollGate({ onUnlock, onClose, staffName }) {
         try {
             const ok = await verifyPayrollPassword(pw, meta);
             if (ok) {
-                try { sessionStorage.setItem(UNLOCK_KEY, '1'); } catch { /* ignore */ }
                 onUnlock();
             } else {
                 toast('Incorrect payroll password.');
@@ -265,7 +263,7 @@ function PayrollGate({ onUnlock, onClose, staffName }) {
                     ) : needsSetup ? (
                         <>
                             <p className="text-sm text-dd-text-2 mb-3">
-                                Set a payroll password. You and Julie will enter it each session to open payroll.
+                                Set a payroll password. You and Julie will enter it every time you open payroll.
                             </p>
                             <input type="password" value={pw} onChange={(e) => setPw(e.target.value)}
                                 placeholder="New payroll password"
@@ -387,9 +385,15 @@ function BulkHolidayAdd({ people, existingHolidayKeys, workedHours, onAdd }) {
 // ───────────────────────────── main wizard ─────────────────────────────
 export default function PayrollPanel({ language, staffName, staffList, onClose }) {
     const owner = isAdmin(staffName, staffList);
-    const [unlocked, setUnlocked] = useState(() => {
-        try { return sessionStorage.getItem(UNLOCK_KEY) === '1'; } catch { return false; }
-    });
+    // In memory ONLY (2026-12-29, Andrew: "payroll just opened up without a
+    // password"). This used to be remembered in sessionStorage, so one unlock
+    // survived Close, sign-out and even a different person signing in, until
+    // the tab/app was killed. Now every open of the panel asks again.
+    const [unlocked, setUnlocked] = useState(false);
+    useEffect(() => {
+        // Clear the flag older versions left behind.
+        try { sessionStorage.removeItem(UNLOCK_KEY); } catch { /* ignore */ }
+    }, []);
 
     const [meta, setMeta] = useState(null);
     const [step, setStep] = useState(0);
